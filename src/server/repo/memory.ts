@@ -339,6 +339,13 @@ async function insertProduct(input: ProductInput, actor: Actor, slug: string): P
 
 /* ── Repository ─────────────────────────────────────────────────── */
 
+/** Signed-out sessions, kept on globalThis like the store, so a hot reload does not sign anyone back in. */
+function revokedSessions(): Map<string, number> {
+  const globals = globalThis as typeof globalThis & { __astraRevokedSessions?: Map<string, number> };
+  globals.__astraRevokedSessions ??= new Map();
+  return globals.__astraRevokedSessions;
+}
+
 export const memoryRepo: Repository = {
   /* ── Products ─────────────────────────────────────────────────── */
 
@@ -966,6 +973,18 @@ export const memoryRepo: Repository = {
   async getUserByEmail(email: string): Promise<User | null> {
     const normalized = email.trim().toLowerCase();
     return getStore().users.find((u) => u.email.toLowerCase() === normalized) ?? null;
+  },
+
+  async revokeSession(sessionId: string, expiresAt: string): Promise<void> {
+    const revoked = revokedSessions();
+    const now = Date.now();
+    for (const [id, expiry] of revoked) if (expiry <= now) revoked.delete(id);
+    revoked.set(sessionId, Date.parse(expiresAt));
+  },
+
+  async isSessionRevoked(sessionId: string): Promise<boolean> {
+    const expiry = revokedSessions().get(sessionId);
+    return expiry !== undefined && expiry > Date.now();
   },
 
   async recordAudit(entry): Promise<AuditLog> {

@@ -140,6 +140,16 @@ export function ReportBuilder({
 
     setBusy(format);
     try {
+      // Recorded in the audit log first. If the record cannot be written, no file is made.
+      const recorded = await fetch('/api/audit/exports', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ report: active.id, title: active.title, format, rows: active.rows.length }),
+      });
+      if (!recorded.ok) {
+        throw new Error('This export could not be recorded in the audit log, so no file was made. Try again.');
+      }
+
       const name = `astra-${active.id}`;
       if (format === 'csv') exportCsv(active.rows, active.columns, name);
       else if (format === 'xlsx') await exportExcel(active.rows, active.columns, name, active.title);

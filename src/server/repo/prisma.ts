@@ -122,6 +122,11 @@ interface PrismaLike {
   document: Delegate;
   synthesisRoute: Delegate;
   routeInput: Delegate;
+  revokedSession: {
+    findUnique: (args: any) => Promise<{ id: string; expiresAt: Date } | null>;
+    upsert: (args: any) => Promise<unknown>;
+    deleteMany: (args: any) => Promise<{ count: number }>;
+  };
   $transaction: <T>(fn: (tx: PrismaLike) => Promise<T>, options?: { timeout?: number }) => Promise<T>;
   $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>;
   $disconnect: () => Promise<void>;
@@ -1529,6 +1534,22 @@ export const prismaRepo: Repository = {
       include: { role: true },
     });
     return row ? mapUser(row) : null;
+  },
+
+  async revokeSession(sessionId: string, expiresAt: string): Promise<void> {
+    const expires = new Date(expiresAt);
+    await client().revokedSession.upsert({
+      where: { id: sessionId },
+      create: { id: sessionId, expiresAt: expires },
+      update: { expiresAt: expires },
+    });
+    // A token that has expired anyway needs no record.
+    await client().revokedSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+  },
+
+  async isSessionRevoked(sessionId: string): Promise<boolean> {
+    const row = await client().revokedSession.findUnique({ where: { id: sessionId } });
+    return row !== null && row.expiresAt.getTime() > Date.now();
   },
 
   async recordAudit(entry): Promise<AuditLog> {

@@ -180,6 +180,10 @@ export interface Repository {
   listUsers(): Promise<User[]>;
   getUserByEmail(email: string): Promise<User | null>;
   recordAudit(entry: Omit<AuditLog, 'id' | 'createdAt'>): Promise<AuditLog>;
+  /** Signs a session out: its id is refused until `expiresAt`, when its token would have expired anyway. */
+  revokeSession(sessionId: string, expiresAt: string): Promise<void>;
+  /** True when the session was signed out and its token has not yet expired. */
+  isSessionRevoked(sessionId: string): Promise<boolean>;
 
   /** Raw access for report generation. */
   allCompanies(): Promise<Company[]>;

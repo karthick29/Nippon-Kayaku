@@ -454,6 +454,16 @@ model AuditLog {
   @@map("audit_logs")
 }
 
+/// Sessions signed out before their token expired. Every request checks it, so a sign-out holds on every
+/// server that shares the database. Rows past `expiresAt` are pruned on the next sign-out.
+model RevokedSession {
+  id        String   @id @map("session_id")
+  expiresAt DateTime @map("expires_at")
+
+  @@index([expiresAt])
+  @@map("revoked_sessions")
+}
+
 /// Lighter-weight usage feed: views, searches, exports. Prunable.
 model ActivityLog {
   id        String   @id @default(cuid())

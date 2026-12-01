@@ -22,7 +22,6 @@ const INVALID_CREDENTIALS = 'Email or password is incorrect.';
 
 type AuthGlobals = typeof globalThis & {
   __astraDevSessionKey?: Uint8Array;
-  __astraRevokedSessions?: Map<string, number>;
 };
 
 /**
@@ -52,27 +51,6 @@ function secret(): Uint8Array {
   return globals.__astraDevSessionKey;
 }
 
-/*
- * Sign-out revocation. Process-local, like the in-memory store: a revoked
- * session id is refused until its token would have expired anyway.
- */
-function revocations(): Map<string, number> {
-  const globals = globalThis as AuthGlobals;
-  globals.__astraRevokedSessions ??= new Map();
-  return globals.__astraRevokedSessions;
-}
-
-function revoke(sessionId: string, expiresAtSeconds: number): void {
-  const map = revocations();
-  const now = Date.now() / 1000;
-  for (const [id, expiry] of map) if (expiry <= now) map.delete(id);
-  map.set(sessionId, expiresAtSeconds);
-}
-
-function isRevoked(sessionId: string): boolean {
-  return revocations().has(sessionId);
-}
-
 export interface Session {
   user: {
     id: string;
@@ -98,7 +76,9 @@ export async function auth(): Promise<Session | null> {
   } catch {
     return null; // tampered, expired, or signed with a rotated secret
   }
-  if (!claims.sub || !claims.jti || isRevoked(claims.jti)) return null;
+  if (!claims.sub || !claims.jti) return null;
+  // Signed out on any server: the revocation lives in the repository, not in this process.
+  if (await repo.isSessionRevoked(claims.jti)) return null;
 
   // The token records who signed in; the directory decides what that person may do now. A user who
   // was deactivated, removed or re-roled since sign-in loses access (or gets the new role) at once,
@@ -182,7 +162,7 @@ export async function signOut(): Promise<void> {
     // Best effort: a cookie that does not verify (or no key in production) has nothing to revoke.
     try {
       const { payload } = await jwtVerify(token, secret(), { algorithms: ['HS256'] });
-      if (payload.jti) revoke(payload.jti, payload.exp ?? 0);
+      if (payload.jti) await repo.revokeSession(payload.jti, new Date((payload.exp ?? 0) * 1000).toISOString());
     } catch {
       // nothing to revoke
     }
