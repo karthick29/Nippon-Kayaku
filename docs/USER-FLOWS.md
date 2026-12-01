@@ -2,7 +2,7 @@
 
 ## Who uses this
 
-ASTRA is an internal tool for Nippon Kayaku business teams. Three recurring jobs:
+ASTRA is an internal tool for Acme Chemicals business teams. Three recurring jobs:
 
 1. **"Who can make this molecule?"** — sourcing, starting from a name or CAS number.
 2. **"What can this site actually do?"** — technical assessment of a supplier's capability.

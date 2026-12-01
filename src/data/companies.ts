@@ -1,21 +1,29 @@
 import type { Company, CompanyEquipment, EquipmentKey } from '@/lib/types';
-import { slugify } from '@/lib/slug';
+import { slugify, uniqueSlug } from '@/lib/slug';
 
 /* ════════════════════════════════════════════════════════════════════
-   Company seed data — 20 CDMO / specialty manufacturers.
+   Company seed data — 22 CDMO / specialty manufacturers.
 
    The first four rows (Arkgen, DSK InnoSciences, Sravathi, Gomti) come
    from the brief. Those source rows were partially column-misaligned and
    sparse — e.g. the Arkgen row ran one column short from "MS" onward, and
    the Gomti row carried no PhD count. They have been normalised onto the
    canonical column set; every value present in the source is preserved,
-   and gaps are filled with plausible values flagged in docs/DATA.md.
-   The remaining 16 companies are generated to the same shape.
+   and gaps are filled with plausible values (see docs/DATA-MODEL.md).
+   The other 18 follow the same shape.
    ════════════════════════════════════════════════════════════════════ */
 
 /** Anchor for the seeded corpus — must match SEED_NOW in dataset.ts. */
 const REFERENCE_YEAR = 2026;
-const REFERENCE_MONTH = 5; // June (0-indexed), one month before SEED_NOW
+const REFERENCE_MONTH = 6; // July (0-indexed): the month of SEED_NOW
+/** SEED_NOW (2026-07-01T00:00Z) is the first instant of that month. No seeded timestamp may fall after it. */
+const SEED_CEILING = Date.UTC(REFERENCE_YEAR, REFERENCE_MONTH, 1);
+
+/**
+ * Equipment whose free text is a vessel volume, so it is also the working
+ * capacity. For every other key the text is a specification only (types.ts).
+ */
+const VESSEL_VOLUME_KEYS: ReadonlySet<EquipmentKey> = new Set<EquipmentKey>(['kiloLab', 'pilotPlant', 'hydrogenation']);
 
 type EqValue = number | string | boolean | null;
 
@@ -480,24 +488,30 @@ export function buildCompanies(locationName: (id: string) => string): {
 } {
   const companies: Company[] = [];
   const equipment: CompanyEquipment[] = [];
+  const slugs = new Set<string>();
 
   SEEDS.forEach((seed, index) => {
     const id = `cmp-${String(index + 1).padStart(3, '0')}`;
 
     // `established` is when the company was founded; `createdAt` is when
     // it was onboarded into ASTRA. Onboarding is spread across the 24
-    // months ending at the seed reference month so the dashboard's
-    // rolling-12-month trend has both series populated.
+    // months ending in SEED_NOW's month so the dashboard's rolling-12-month
+    // trend has both series populated. Anything after SEED_NOW is pulled back to it.
     const monthsAgo = 23 - ((index * 5) % 24);
     const created = new Date(
-      Date.UTC(REFERENCE_YEAR, REFERENCE_MONTH - monthsAgo, ((index * 7) % 27) + 1, 9, 30),
+      Math.min(Date.UTC(REFERENCE_YEAR, REFERENCE_MONTH - monthsAgo, ((index * 7) % 27) + 1, 9, 30), SEED_CEILING),
     );
-    const updated = new Date(created.getTime() + (index % 9) * 86_400_000 * 21);
+    const updated = new Date(Math.min(created.getTime() + (index % 9) * 86_400_000 * 21, SEED_CEILING));
+
+    // Slugs are unique across the corpus, as the repository enforces them.
+    const base = slugify(seed.name, 'company');
+    const slug = uniqueSlug(base, (s) => slugs.has(s));
+    slugs.add(slug);
 
     companies.push({
       id,
       name: seed.name,
-      slug: slugify(seed.name),
+      slug,
       locationId: seed.locationId,
       locationName: locationName(seed.locationId),
       chemicalStaff: seed.chemicalStaff,
@@ -508,7 +522,7 @@ export function buildCompanies(locationName: (id: string) => string): {
       presentation: seed.presentation,
       remarks: seed.remarks,
       website: seed.website,
-      contactEmail: seed.contactEmail ?? `bd@${slugify(seed.name).replace(/-/g, '')}.example.in`,
+      contactEmail: seed.contactEmail ?? `bd@${base.replace(/-/g, '')}.example.in`,
       createdAt: created.toISOString(),
       updatedAt: updated.toISOString(),
       deletedAt: null,
@@ -526,7 +540,7 @@ export function buildCompanies(locationName: (id: string) => string): {
         available,
         count: typeof raw === 'number' ? raw : undefined,
         specification: typeof raw === 'string' ? raw : undefined,
-        capacity: typeof raw === 'string' ? raw : undefined,
+        capacity: typeof raw === 'string' && VESSEL_VOLUME_KEYS.has(key) ? raw : undefined,
         remarks: seed.eqRemarks?.[key],
       });
     });

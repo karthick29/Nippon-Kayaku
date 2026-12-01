@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { fail, ok, route } from '@/server/api';
 import { requirePermission } from '@/server/auth';
-import { depictStructure, describeStructure, MAX_STRUCTURE_LENGTH } from '@/server/chem/rdkit';
+import { depictStructureCached, describeStructure, MAX_STRUCTURE_LENGTH, refusalFor } from '@/server/chem/rdkit';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,13 +21,17 @@ export const GET = route(async (request: NextRequest) => {
   }
 
   const clamp = (v: string | null, fallback: number) => Math.min(600, Math.max(80, Number(v) || fallback));
-  const [info, svg] = await Promise.all([
+  const [info, depiction] = await Promise.all([
     describeStructure(smiles),
-    depictStructure(smiles, { width: clamp(params.get('w'), 240), height: clamp(params.get('h'), 180) }),
+    depictStructureCached(smiles, { width: clamp(params.get('w'), 240), height: clamp(params.get('h'), 180) }),
   ]);
+  const svg = depiction.svg;
 
   if (!info || !svg) {
-    return fail('Validation failed', 422, { fields: { smiles: 'Not a valid structure' } });
+    return fail('Validation failed', 422, { fields: { smiles: info ? 'Not a valid structure' : await refusalFor(smiles) } });
   }
-  return ok({ ...info, svg });
+  const response = ok({ ...info, svg });
+  // Server-Timing reports whether the drawing was reused, so a repeat request can be seen in the browser.
+  response.headers.set('Server-Timing', `depict;desc="${depiction.cached ? 'cache' : 'drawn'}"`);
+  return response;
 });

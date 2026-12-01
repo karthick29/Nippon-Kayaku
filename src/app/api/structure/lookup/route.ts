@@ -30,7 +30,9 @@ export const GET = route(async (request: NextRequest) => {
   }
 
   const externalLookup = externalNameLookupEnabled();
-  const exact = matchCatalogue(await repo.allProducts(), q);
+  // One catalogue read serves both the exact match and the suggestions below.
+  const products = await repo.allProducts();
+  const exact = matchCatalogue(products, q);
   let found: NameMatch | null =
     exact.length === 1
       ? { name: exact[0]!.name, casNumber: exact[0]!.casNumber, smiles: exact[0]!.smiles!, source: 'catalogue' }
@@ -44,7 +46,7 @@ export const GET = route(async (request: NextRequest) => {
       found = await lookupOpsin(q);
       if (!found) {
         const hits = await repo.search(q, { limit: 6, types: ['product'] });
-        const withStructure = new Map((await repo.allProducts()).filter((p) => p.smiles).map((p) => [p.id, p]));
+        const withStructure = new Map(products.filter((p) => p.smiles).map((p) => [p.id, p]));
         suggestions = hits.flatMap((hit) => {
           const product = withStructure.get(hit.id);
           return product ? [{ name: product.name, casNumber: product.casNumber }] : [];

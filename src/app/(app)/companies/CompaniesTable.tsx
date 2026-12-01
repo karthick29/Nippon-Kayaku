@@ -26,7 +26,8 @@ export function CompaniesTable({
 }) {
   const router = useRouter();
   const [locationFilter, setLocationFilter] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string } | null>(null);
+  /** `clear` empties the table's selection; it is set only for a bulk delete. */
+  const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string; clear?: () => void } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const canDelete = can(role, 'company:delete');
@@ -44,8 +45,10 @@ export function CompaniesTable({
         size: 60,
         enableSorting: false,
         cell: ({ row, table }) => {
+          // Position on this page after the filter and sort, not the row's index in `data`.
           const { pageIndex, pageSize } = table.getState().pagination;
-          return <span className="astra-table__num">{pageIndex * pageSize + row.index + 1}</span>;
+          const position = table.getRowModel().rows.findIndex((r) => r.id === row.id);
+          return <span className="astra-table__num">{pageIndex * pageSize + position + 1}</span>;
         },
       },
       {
@@ -152,11 +155,7 @@ export function CompaniesTable({
       { header: 'Capabilities', accessor: (c) => c.equipmentCount, width: 12 },
       { header: 'Products', accessor: (c) => c.productCount, width: 10 },
       { header: 'Strength', accessor: (c) => c.strength ?? '', width: 46 },
-      { header: 'Presentation', accessor: (c) => c.presentation ?? '', width: 28 },
       { header: 'Capital', accessor: (c) => c.capital ?? '', width: 12 },
-      { header: 'Website', accessor: (c) => c.website ?? '', width: 30 },
-      { header: 'Contact', accessor: (c) => c.contactEmail ?? '', width: 30 },
-      { header: 'Remarks', accessor: (c) => c.remarks ?? '', width: 50 },
     ],
     [],
   );
@@ -171,7 +170,7 @@ export function CompaniesTable({
         exportColumns={exportColumns}
         exportName="astra-companies"
         enableSelection={canDelete}
-        stickyFirstColumn
+        stickyColumnId="name"
         emptyTitle="No companies match these filters"
         emptyDescription="Clear the location filter or widen the search."
         toolbar={
@@ -186,13 +185,13 @@ export function CompaniesTable({
             className="astra-toolbar-select"
           />
         }
-        bulkActions={(ids) =>
+        bulkActions={(ids, clear) =>
           canDelete ? (
             <Button
               variant="danger"
               size="sm"
               icon={<Trash2 size={13} />}
-              onClick={() => setConfirmDelete({ ids, label: `${ids.length} companies` })}
+              onClick={() => setConfirmDelete({ ids, label: `${ids.length} companies`, clear })}
             >
               Delete
             </Button>
@@ -206,25 +205,41 @@ export function CompaniesTable({
         tone="danger"
         icon={<AlertTriangle size={18} />}
         title={`Delete ${confirmDelete?.label}?`}
-        description="The company disappears from every product's supply picture. This is a soft delete — the record stays in the audit trail and can be restored by an administrator."
+        description="The company is hidden from ASTRA, including every product's supply picture. Its record is kept in the database, not erased."
         cancelLabel="Cancel"
         confirmLabel="Delete"
         confirmLoading={busy}
         onConfirm={async () => {
           if (!confirmDelete) return;
+          const { ids, label, clear } = confirmDelete;
           setBusy(true);
-          try {
-            for (const id of confirmDelete.ids) {
+          // Every company is attempted, one at a time, so a failure part-way through doesn't
+          // leave the rest undone. Those that failed stay in the dialog, ready to retry.
+          const failed: string[] = [];
+          for (const id of ids) {
+            try {
               const response = await fetch(`/api/companies/${id}`, { method: 'DELETE' });
-              if (!response.ok) throw new Error('Delete failed');
+              if (!response.ok) failed.push(id);
+            } catch {
+              failed.push(id);
             }
-            toast.success(`Deleted ${confirmDelete.label}`);
-            router.refresh();
+          }
+          setBusy(false);
+          clear?.();
+          router.refresh();
+
+          if (failed.length === 0) {
+            toast.success(`Deleted ${label}`);
             setConfirmDelete(null);
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'Something went wrong');
-          } finally {
-            setBusy(false);
+          } else {
+            toast.error(`${ids.length - failed.length} deleted, ${failed.length} could not be deleted. Try again or cancel.`);
+            setConfirmDelete({
+              ids: failed,
+              label:
+                failed.length === ids.length
+                  ? label
+                  : `${failed.length} ${failed.length === 1 ? 'company' : 'companies'}`,
+            });
           }
         }}
       />

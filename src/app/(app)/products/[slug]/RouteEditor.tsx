@@ -273,7 +273,19 @@ export function RouteEditorDialog({
     }
   }
 
-  const catalogueOptions = catalogue.map((p) => ({ value: p.id, label: `${p.name} · ${p.casNumber}` }));
+  // A product removed since the route was saved is not in the catalogue list. Without it the
+  // picker would show the placeholder while the draft still holds its id, so it is listed,
+  // marked, and flagged: the picker always shows what the draft holds.
+  const listed = new Set(catalogue.map((p) => p.id));
+  const removed = new Map(
+    (route?.inputs ?? []).flatMap((input) =>
+      input.product?.deleted && !listed.has(input.product.id) ? [[input.product.id, input.product] as const] : [],
+    ),
+  );
+  const catalogueOptions = [
+    ...catalogue.map((p) => ({ value: p.id, label: `${p.name} · ${p.casNumber}` })),
+    ...[...removed.values()].map((p) => ({ value: p.id, label: `${p.name} · ${p.casNumber} · Removed from catalogue` })),
+  ];
 
   return (
     <Dialog
@@ -387,7 +399,10 @@ export function RouteEditorDialog({
                           value={input.productId}
                           onChange={(e) => updateInput(index, { productId: e.target.value })}
                           error={Boolean(err('productId'))}
-                          supportingText={err('productId')}
+                          supportingText={
+                            err('productId') ??
+                            (removed.has(input.productId) ? 'Removed from the catalogue. Choose a replacement.' : undefined)
+                          }
                         />
                       </div>
                     ) : (

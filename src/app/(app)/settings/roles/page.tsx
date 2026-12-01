@@ -53,7 +53,7 @@ export default function RolesPage() {
         <div style={{ padding: 'var(--vbds-space-20) var(--vbds-space-20) 0' }}>
           <CardHeader
             title="Permission matrix"
-            subtitle="This grid is generated from the same ROLE_PERMISSIONS map the API guards use — it cannot drift from what is actually enforced."
+            subtitle="What each role is granted. Roles are defined in code, and changing a user's role is not available in this build."
           />
         </div>
 

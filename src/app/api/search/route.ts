@@ -18,7 +18,8 @@ export const GET = route(async (request: NextRequest) => {
 
   const params = request.nextUrl.searchParams;
   const q = (params.get('q') ?? '').slice(0, 200);
-  const limit = Math.min(50, Number.parseInt(params.get('limit') ?? '20', 10) || 20);
+  // At least 1: slice(0, -n) would return every hit except the last n.
+  const limit = Math.min(50, Math.max(1, Number.parseInt(params.get('limit') ?? '20', 10) || 20));
 
   const requested = params.get('types')?.split(',').filter(Boolean) ?? [];
   const types = requested.filter((t): t is SearchHit['type'] => VALID_TYPES.includes(t as SearchHit['type']));

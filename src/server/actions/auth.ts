@@ -2,6 +2,7 @@
 
 import { redirect } from 'next/navigation';
 import { signIn, signOut } from '@/server/auth';
+import { safeNextPath } from '@/server/next-path';
 import { signInSchema } from '@/lib/validation';
 
 /* ════════════════════════════════════════════════════════════════════
@@ -35,7 +36,8 @@ export async function signInAction(_prev: SignInState, formData: FormData): Prom
   const result = await signIn(parsed.data.email, parsed.data.password);
   if (!result.ok) return { error: result.error };
 
-  redirect('/dashboard');
+  // The hidden `from` field is checked again here: the form value is not trusted.
+  redirect(safeNextPath(formData.get('from')) ?? '/dashboard');
 }
 
 export async function signOutAction(): Promise<void> {

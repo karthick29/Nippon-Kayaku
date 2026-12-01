@@ -1,13 +1,21 @@
-/** Shared display formatting. Locale is fixed to en-GB / en-IN so the
- *  server and client always render the same string (no hydration drift). */
+/** Shared display formatting. Locale is fixed to en-GB / en-IN and every date is
+ *  shown in UTC, so the server and the browser render the same string whatever
+ *  their own time zone (no hydration drift). Date-times carry the "UTC" label. */
 
-const DATE = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+const DATE = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC',
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+});
 const DATE_TIME = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'UTC',
   day: '2-digit',
   month: 'short',
   year: 'numeric',
   hour: '2-digit',
   minute: '2-digit',
+  timeZoneName: 'short',
 });
 const NUMBER = new Intl.NumberFormat('en-IN');
 

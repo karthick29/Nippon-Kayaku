@@ -20,7 +20,8 @@ export function PageHeader({
             <Breadcrumbs items={crumbs} />
           </div>
         )}
-        <h1 className="astra-page__title">{title}</h1>
+        {/* Profile pages pass an empty title and render their own h1 (the record name). */}
+        {title && <h1 className="astra-page__title">{title}</h1>}
         {subtitle && <p className="astra-page__subtitle">{subtitle}</p>}
       </div>
       {actions && <div className="astra-page__actions">{actions}</div>}

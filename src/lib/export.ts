@@ -10,10 +10,20 @@
    only fetched when someone actually exports.
    ════════════════════════════════════════════════════════════════════ */
 
+import type ExcelJS from 'exceljs';
+import type { jsPDF } from 'jspdf';
+import { COMPANY_NAME, PRODUCT_NAME } from '@/lib/brand';
+
 export interface ExportColumn<T> {
   header: string;
   /** Cell value. Return a primitive — objects are stringified. */
   accessor: (row: T) => string | number | null | undefined;
+  /**
+   * Set on a date column: the row's ISO timestamp. Excel gets a real date
+   * cell (formatted yyyy-mm-dd, so it sorts and filters as a date). CSV and
+   * PDF keep the text from `accessor`.
+   */
+  isoDate?: (row: T) => string | null | undefined;
   /** Column width hint in characters, for Excel. */
   width?: number;
 }
@@ -42,13 +52,30 @@ function cell<T>(row: T, column: ExportColumn<T>): string {
   return String(value);
 }
 
+/* ── CSV ─────────────────────────────────────────────────────────── */
+
+/**
+ * Values that spreadsheets would evaluate as formulas: a leading =, +, -,
+ * @, tab or CR, optionally after apostrophes, so that a value which already
+ * starts with an apostrophe still gets the guard on top of it.
+ */
+const GUARDED_START = /^'*[=+\-@\t\r]/;
+
+/**
+ * Undoes the guard on import: one leading apostrophe that comes before a
+ * guarded character (after any further apostrophes). Only the apostrophe
+ * added by escapeCsv matches, so `'tis` and `''x` pass through unchanged.
+ */
+const GUARD_PREFIX = /^'(?='*[=+\-@\t\r])/;
+
 /**
  * RFC 4180 CSV escaping, plus a leading apostrophe on values that begin
  * with =, +, - or @ — otherwise Excel and Sheets evaluate them as
- * formulas, which is a real injection vector in exported data.
+ * formulas, which is a real injection vector in exported data. parseCsv
+ * removes that apostrophe again, so an export and re-import round-trip.
  */
-function escapeCsv(value: string): string {
-  const guarded = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+export function escapeCsv(value: string): string {
+  const guarded = GUARDED_START.test(value) ? `'${value}` : value;
   if (/[",\n\r]/.test(guarded)) return `"${guarded.replace(/"/g, '""')}"`;
   return guarded;
 }
@@ -61,15 +88,27 @@ export function exportCsv<T>(rows: T[], columns: ExportColumn<T>[], name: string
   download(blob, `${name}-${timestamp()}.csv`);
 }
 
-export async function exportExcel<T>(
-  rows: T[],
-  columns: ExportColumn<T>[],
-  name: string,
-  sheetName = 'Data',
-): Promise<void> {
+/* ── Excel ───────────────────────────────────────────────────────── */
+
+/**
+ * Excel serial day (1900 date system) for the UTC calendar day of an ISO
+ * timestamp. formatDate pins UTC, so the cell shows the same day as the
+ * text in CSV and PDF, whatever timezone the browser is in.
+ */
+function excelDay(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? null : Math.floor(ms / 86_400_000) + 25_569;
+}
+
+/** The bytes ExcelJS produces for a workbook. */
+export type XlsxBytes = Awaited<ReturnType<ExcelJS.Workbook['xlsx']['writeBuffer']>>;
+
+/** Builds the .xlsx bytes for a table. Separate from exportExcel so it can be checked without a browser. */
+export async function renderExcel<T>(rows: T[], columns: ExportColumn<T>[], sheetName = 'Data'): Promise<XlsxBytes> {
   const ExcelJS = (await import('exceljs')).default;
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'ASTRA — Nippon Kayaku';
+  workbook.creator = `${PRODUCT_NAME} — ${COMPANY_NAME}`;
   workbook.created = new Date();
 
   const sheet = workbook.addWorksheet(sheetName.slice(0, 31), {
@@ -87,25 +126,40 @@ export async function exportExcel<T>(
   sheet.getRow(1).alignment = { vertical: 'middle' };
   sheet.getRow(1).height = 22;
 
+  const dateColumns = columns.flatMap((c, index) => (c.isoDate ? [index + 1] : []));
   for (const row of rows) {
-    sheet.addRow(columns.map((c) => c.accessor(row) ?? ''));
+    const added = sheet.addRow(
+      columns.map((c) => (c.isoDate ? excelDay(c.isoDate(row)) : (c.accessor(row) ?? ''))),
+    );
+    for (const column of dateColumns) added.getCell(column).numFmt = 'yyyy-mm-dd';
   }
 
   sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: columns.length } };
 
-  const buffer = await workbook.xlsx.writeBuffer();
+  return workbook.xlsx.writeBuffer();
+}
+
+export async function exportExcel<T>(
+  rows: T[],
+  columns: ExportColumn<T>[],
+  name: string,
+  sheetName = 'Data',
+): Promise<void> {
+  const buffer = await renderExcel(rows, columns, sheetName);
   download(
-    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    new Blob([new Uint8Array(buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     `${name}-${timestamp()}.xlsx`,
   );
 }
 
-export async function exportPdf<T>(
+/* ── PDF ─────────────────────────────────────────────────────────── */
+
+/** Builds the PDF for a table. Separate from exportPdf so it can be checked without a browser. */
+export async function renderPdf<T>(
   rows: T[],
   columns: ExportColumn<T>[],
-  name: string,
   meta: { title: string; subtitle?: string },
-): Promise<void> {
+): Promise<jsPDF> {
   const { jsPDF: JsPDF } = await import('jspdf');
   const autoTable = (await import('jspdf-autotable')).default;
 
@@ -130,27 +184,51 @@ export async function exportPdf<T>(
     headStyles: { fillColor: [37, 99, 235], textColor: 255, fontStyle: 'bold', fontSize: 8 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
     margin: { left: 40, right: 40, bottom: 40 },
-    didDrawPage: () => {
-      const pageCount = doc.getNumberOfPages();
-      const current = doc.getCurrentPageInfo().pageNumber;
-      doc.setFontSize(8);
-      doc.setTextColor(148, 163, 184);
-      doc.text(
-        `ASTRA · Nippon Kayaku · Page ${current} of ${pageCount}`,
-        doc.internal.pageSize.getWidth() / 2,
-        doc.internal.pageSize.getHeight() - 20,
-        { align: 'center' },
-      );
-    },
   });
 
+  // The footer needs the final page count, so it goes on once the table is laid out.
+  const pageCount = doc.getNumberOfPages();
+  for (let page = 1; page <= pageCount; page += 1) {
+    doc.setPage(page);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(148, 163, 184);
+    doc.text(
+      `${PRODUCT_NAME} · ${COMPANY_NAME} · Page ${page} of ${pageCount}`,
+      doc.internal.pageSize.getWidth() / 2,
+      doc.internal.pageSize.getHeight() - 20,
+      { align: 'center' },
+    );
+  }
+
+  return doc;
+}
+
+export async function exportPdf<T>(
+  rows: T[],
+  columns: ExportColumn<T>[],
+  name: string,
+  meta: { title: string; subtitle?: string },
+): Promise<void> {
+  const doc = await renderPdf(rows, columns, meta);
   doc.save(`${name}-${timestamp()}.pdf`);
+}
+
+/* ── CSV import ──────────────────────────────────────────────────── */
+
+/** Reverses the formula guard that escapeCsv wrote. */
+function unguard(value: string): string {
+  return value.replace(GUARD_PREFIX, '');
 }
 
 /**
  * Parses a pasted or uploaded CSV into row objects keyed by header.
  * Handles quoted fields, escaped quotes and CRLF — enough for the
  * Import Excel flow, which asks for CSV or an Excel "Save as CSV".
+ *
+ * A quote opens a quoted section only at the start of a field, so a value
+ * such as `5" drum` keeps its inch mark and the row stays aligned. Values
+ * written with the formula guard come back without the guard apostrophe.
  */
 export function parseCsv(text: string): Array<Record<string, string>> {
   const rows: string[][] = [];
@@ -177,7 +255,7 @@ export function parseCsv(text: string): Array<Record<string, string>> {
       continue;
     }
 
-    if (ch === '"') {
+    if (ch === '"' && field === '') {
       quoted = true;
     } else if (ch === ',') {
       row.push(field);
@@ -201,6 +279,6 @@ export function parseCsv(text: string): Array<Record<string, string>> {
   const [header, ...body] = rows.filter((r) => r.some((c) => c.trim() !== ''));
   if (!header) return [];
 
-  const keys = header.map((h) => h.trim());
-  return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? '').trim()])));
+  const keys = header.map((h) => unguard(h.trim()));
+  return body.map((r) => Object.fromEntries(keys.map((k, i) => [k, unguard((r[i] ?? '').trim())])));
 }

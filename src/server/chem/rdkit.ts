@@ -1,7 +1,7 @@
 import 'server-only';
 import type { MainModule as RDKitModule, Mol } from '@rdkit/rdkit';
 import { hasSmartsSyntax } from '@/lib/drawing';
-import { countMolJson, formatHill } from '@/lib/formula';
+import { analyseMolJson, formatHill, hillKeys } from '@/lib/formula';
 import { MAX_STRUCTURE_LENGTH } from '@/lib/validation';
 
 /* ════════════════════════════════════════════════════════════════════
@@ -21,7 +21,6 @@ import { MAX_STRUCTURE_LENGTH } from '@/lib/validation';
    ════════════════════════════════════════════════════════════════════ */
 
 declare global {
-  // eslint-disable-next-line no-var
   var __astraRDKit: Promise<RDKitModule> | undefined;
 }
 
@@ -60,17 +59,21 @@ export function recoverFromTrap(error: unknown): boolean {
 }
 
 /**
- * Parses a molecule, runs `fn`, and always frees the WASM memory. Returns null for
+ * Parses `text` with `parse`, runs `fn`, and always frees the WASM memory. Returns null for
  * unparseable input — and for input RDKit cannot process without trapping, which
  * callers report as "not a valid structure" (a 422), never a 500.
  */
-export async function withMol<T>(smiles: string, fn: (mol: Mol, rdkit: RDKitModule) => T): Promise<T | null> {
-  const input = smiles.trim();
+async function withParsed<T>(
+  text: string,
+  parse: (rdkit: RDKitModule, input: string) => Mol | null,
+  fn: (mol: Mol, rdkit: RDKitModule) => T,
+): Promise<T | null> {
+  const input = text.trim();
   if (!input || input.length > MAX_STRUCTURE_LENGTH) return null;
   const rdkit = await loadRDKit();
   let mol: Mol | null = null;
   try {
-    mol = rdkit.get_mol(input);
+    mol = parse(rdkit, input);
     return mol && mol.is_valid() ? fn(mol, rdkit) : null;
   } catch (error) {
     recoverFromTrap(error);
@@ -84,41 +87,66 @@ export async function withMol<T>(smiles: string, fn: (mol: Mol, rdkit: RDKitModu
   }
 }
 
+/** Parses SMILES, runs `fn` on the molecule, and frees it. See `withParsed`. */
+export function withMol<T>(smiles: string, fn: (mol: Mol, rdkit: RDKitModule) => T): Promise<T | null> {
+  return withParsed(smiles, (rdkit, input) => rdkit.get_mol(input), fn);
+}
+
 export interface StructureInfo {
   /** RDKit canonical SMILES — the stored form. */
   canonicalSmiles: string;
   /** Standard InChIKey — identity for duplicate detection. Empty when InChI generation fails (e.g. some organometallics). */
   inchiKey: string;
-  /** Hill formula of the whole structure, all components summed (e.g. salts, hydrates). */
+  /** Hill formula of the whole structure, all components summed (e.g. salts, hydrates), isotopes labelled (CD4). */
   formula: string;
   /** Average molecular weight, 2 dp. */
   molecularWeight: number;
 }
 
-/** Canonicalises a SMILES string and derives identity and formula. Null if it doesn't parse. */
+/**
+ * Canonicalises a SMILES string and derives identity and formula. Null if it doesn't
+ * parse — and for text that is not a molecule: search-pattern syntax (`C~C`), which
+ * RDKit's SMILES reader accepts as radical carbons, and dummy atoms (`*`, `[*:1]`),
+ * which have no fixed formula. `refusalFor` says which.
+ */
 export function describeStructure(smiles: string): Promise<StructureInfo | null> {
+  if (hasSmartsSyntax(smiles.trim())) return Promise.resolve(null);
   return withMol(smiles, (mol, rdkit) => {
+    const { counts, dummies } = analyseMolJson(mol.get_json());
+    if (dummies > 0 || mol.get_num_atoms() === 0) return null;
     const inchi = mol.get_inchi();
     const descriptors = JSON.parse(mol.get_descriptors()) as { amw: number };
     return {
       canonicalSmiles: mol.get_smiles(),
       inchiKey: inchi ? rdkit.get_inchikey_for_inchi(inchi) : '',
-      formula: hillFormula(mol),
+      formula: formatHill(counts),
       molecularWeight: Math.round(descriptors.amw * 100) / 100,
     };
   });
 }
 
+/**
+ * Why `text` is not a structure the catalogue can store, in words for a form. Call it
+ * once `describeStructure` has returned null.
+ */
+export async function refusalFor(text: string): Promise<string> {
+  if (hasSmartsSyntax(text.trim())) return 'Query patterns are not structures';
+  const dummies = await withMol(text, (mol) => analyseMolJson(mol.get_json()).dummies > 0);
+  return dummies ? 'R-group placeholders (*) are not structures' : 'Not a valid structure — check the SMILES string';
+}
+
 /* ── Calculated properties ──────────────────────────────────────── */
 
 export interface StructureProperties {
-  /** Hill formula, all components summed. */
+  /** Hill formula, all components summed; isotopes labelled (CD4, 13CCH6O). */
   formula: string;
+  /** Always null for a structure with a formula (see `NoFormulaAnalysis`). */
+  formulaNote: null;
   /** Average molecular weight, g/mol, 2 dp. */
   molecularWeight: number;
   /** Monoisotopic mass, 4 dp — what a mass spectrometer reports. */
   exactMass: number;
-  /** Mass percentage of each element, in Hill order. Empty if an element's weight is unknown. */
+  /** Mass percentage of each element (or labelled isotope), in formula order. Empty if a weight is unknown. */
   composition: Array<{ symbol: string; percent: number }>;
   /** Wildman–Crippen estimate of the octanol/water partition coefficient. An estimate, not a measurement. */
   logP: number;
@@ -133,19 +161,65 @@ export interface StructureProperties {
   stereoCentres: number;
 }
 
-/** Standard atomic weights, read from RDKit once per element rather than typed in by hand. */
+/**
+ * The analysis of a structure with no fixed formula: R-group placeholders (dummy atoms)
+ * and search patterns (SMARTS). Nothing is calculated for these. A dummy atom has no
+ * mass, so a weight would describe only the atoms that were drawn.
+ */
+export interface NoFormulaAnalysis {
+  formula: null;
+  formulaNote: string;
+  molecularWeight: null;
+  exactMass: null;
+  composition: [];
+  logP: null;
+  tpsa: null;
+  hBondDonors: null;
+  hBondAcceptors: null;
+  rotatableBonds: null;
+  rings: null;
+  aromaticRings: null;
+  heavyAtoms: null;
+  stereoCentres: null;
+}
+
+export type StructureAnalysis = StructureProperties | NoFormulaAnalysis;
+
+const SEARCH_PATTERN_NOTE = 'A search pattern has no fixed formula — properties apply to specific molecules.';
+const DUMMY_ATOM_NOTE = 'R-group placeholders: no fixed formula';
+
+const noFormula = (formulaNote: string): NoFormulaAnalysis => ({
+  formula: null,
+  formulaNote,
+  molecularWeight: null,
+  exactMass: null,
+  composition: [],
+  logP: null,
+  tpsa: null,
+  hBondDonors: null,
+  hBondAcceptors: null,
+  rotatableBonds: null,
+  rings: null,
+  aromaticRings: null,
+  heavyAtoms: null,
+  stereoCentres: null,
+});
+
+/** Standard atomic weights by formula key, read from RDKit once. An isotope uses its own mass: D is [2H], 13C is [13C]. */
 const atomicWeights = new Map<string, number>();
 
-function atomicWeight(rdkit: RDKitModule, symbol: string): number | null {
-  const known = atomicWeights.get(symbol);
+function atomicWeight(rdkit: RDKitModule, key: string): number | null {
+  const known = atomicWeights.get(key);
   if (known !== undefined) return known;
-  if (!/^[A-Z][a-z]?$/.test(symbol)) return null;
+  // RDKit's SMILES reader has no [D] or [T]; deuterium and tritium are written as isotopes of H.
+  const smiles = key === 'D' ? '[2H]' : key === 'T' ? '[3H]' : /^\d*[A-Z][a-z]?$/.test(key) ? `[${key}]` : null;
+  if (!smiles) return null;
   let atom: Mol | null = null;
   try {
-    atom = rdkit.get_mol(`[${symbol}]`);
+    atom = rdkit.get_mol(smiles);
     if (!atom || !atom.is_valid()) return null;
     const weight = (JSON.parse(atom.get_descriptors()) as { amw: number }).amw;
-    atomicWeights.set(symbol, weight);
+    atomicWeights.set(key, weight);
     return weight;
   } finally {
     atom?.delete();
@@ -156,33 +230,45 @@ function atomicWeight(rdkit: RDKitModule, symbol: string): number | null {
  * The numbers a chemist reads off a structure — ChemDraw's "Analysis" window plus
  * the usual drug-likeness descriptors. Everything is calculated from the atoms and
  * bonds; nothing is looked up, so a novel structure gets the same treatment as a
- * catalogue one. Null if the SMILES doesn't parse.
+ * catalogue one. Null if the text doesn't parse, and for a structure with no fixed
+ * formula (see `structureAnalysis`).
  */
-export function structureProperties(smiles: string): Promise<StructureProperties | null> {
-  return withMol(smiles, (mol, rdkit) => {
-    if (mol.get_num_atoms() === 0) return null;
-    const d = JSON.parse(mol.get_descriptors()) as Record<string, number>;
-    const counts = countMolJson(mol.get_json());
-    const formula = formatHill(counts);
+export async function structureProperties(smiles: string): Promise<StructureProperties | null> {
+  const analysis = await structureAnalysis(smiles);
+  if (!analysis || analysis.formula === null) return null;
+  return analysis;
+}
 
-    // Element order as written in the formula; percentages from the same weights RDKit sums for `amw`.
-    const masses: Array<{ symbol: string; mass: number }> = [];
-    for (const [, symbol] of formula.matchAll(/([A-Z][a-z]?)\d*/g)) {
-      const weight = atomicWeight(rdkit, symbol!);
-      if (weight === null) {
-        masses.length = 0;
-        break;
-      }
-      masses.push({ symbol: symbol!, mass: weight * (counts.get(symbol!) ?? 0) });
-    }
-    const total = masses.reduce((sum, m) => sum + m.mass, 0);
+/**
+ * The analysis shown beside the structure editor. A structure with no fixed formula
+ * (dummy atoms, search patterns) gets the note and nothing calculated. Null only when
+ * the text is not a structure at all.
+ */
+export async function structureAnalysis(smiles: string): Promise<StructureAnalysis | null> {
+  const input = smiles.trim();
+  if (hasSmartsSyntax(input)) return noFormula(SEARCH_PATTERN_NOTE);
+  return withMol(input, (mol, rdkit): StructureAnalysis | null => {
+    if (mol.get_num_atoms() === 0) return null;
+    const { counts, dummies } = analyseMolJson(mol.get_json());
+    if (dummies > 0) return noFormula(DUMMY_ATOM_NOTE);
+
+    const d = JSON.parse(mol.get_descriptors()) as Record<string, number>;
+    // Percentages come from the same weights RDKit sums for `amw`, one per formula entry.
+    const keys = hillKeys(counts);
+    const weights = keys.map((key) => atomicWeight(rdkit, key));
+    const masses = keys.map((key, i) => (weights[i] ?? 0) * (counts.get(key) ?? 0));
+    const total = masses.reduce((sum, mass) => sum + mass, 0);
     const round = (value: number, dp: number) => Math.round(value * 10 ** dp) / 10 ** dp;
 
     return {
-      formula,
+      formula: formatHill(counts),
+      formulaNote: null,
       molecularWeight: round(d.amw!, 2),
       exactMass: round(d.exactmw!, 4),
-      composition: total > 0 ? masses.map((m) => ({ symbol: m.symbol, percent: round((m.mass / total) * 100, 2) })) : [],
+      composition:
+        total > 0 && weights.every((weight) => weight !== null)
+          ? keys.map((key, i) => ({ symbol: key, percent: round((masses[i]! / total) * 100, 2) }))
+          : [],
       logP: round(d.CrippenClogP!, 2),
       tpsa: round(d.tpsa!, 2),
       hBondDonors: d.NumHBD!,
@@ -209,6 +295,9 @@ export interface CheckedStructure {
  * closes. Returns canonical SMILES for a molecule; with `allowQuery`, a pattern
  * that is (or can only be) SMARTS is accepted as written. Null if neither reads.
  *
+ * Without `allowQuery` a pattern is refused — search-pattern syntax, and dummy atoms
+ * (wildcards) — because a drawing that is not a molecule must not be stored as one.
+ *
  * The order — SMARTS first when the text uses SMARTS-only syntax, otherwise SMILES
  * first — is the same one structure search applies (`parseQuery`), so a drawing
  * is searched for exactly as it was checked.
@@ -217,12 +306,18 @@ export async function checkStructure(text: string, allowQuery: boolean): Promise
   const input = text.trim();
   if (!input || input.length > MAX_STRUCTURE_LENGTH) return null;
 
-  if (!(allowQuery && hasSmartsSyntax(input))) {
-    const canonical = await withMol(input, (mol) => (mol.get_num_atoms() > 0 ? mol.get_smiles() : null));
+  if (!hasSmartsSyntax(input)) {
+    const canonical = await withMol(input, (mol) => {
+      if (mol.get_num_atoms() === 0) return null;
+      if (!allowQuery && analyseMolJson(mol.get_json()).dummies > 0) return null;
+      return mol.get_smiles();
+    });
     if (canonical) return { kind: 'SMILES', structure: canonical };
-    if (!allowQuery) return null;
   }
+  return allowQuery ? readAsSmarts(input) : null;
+}
 
+async function readAsSmarts(input: string): Promise<CheckedStructure | null> {
   const rdkit = await loadRDKit();
   let pattern: Mol | null = null;
   try {
@@ -243,13 +338,15 @@ export async function checkStructure(text: string, allowQuery: boolean): Promise
 /* ── Formula ────────────────────────────────────────────────────── */
 
 /**
- * Hill-order formula counted from the actual atoms.
+ * Hill-order formula counted from the actual atoms, or null when the molecule has dummy
+ * atoms: they have no element, so a formula would silently leave them out.
  *
  * Not taken from the InChI: InChI neutralises charged components, so
  * Pd(OAc)₂ would come out as 2×acetic acid + Pd — two hydrogens too many.
  */
-export function hillFormula(mol: Mol): string {
-  return formatHill(countMolJson(mol.get_json()));
+export function hillFormula(mol: Mol): string | null {
+  const { counts, dummies } = analyseMolJson(mol.get_json());
+  return dummies > 0 ? null : formatHill(counts);
 }
 
 /* ── Editor interchange ─────────────────────────────────────────── */
@@ -287,6 +384,27 @@ export function molfileFor(smiles: string): Promise<string | null> {
   });
 }
 
+/**
+ * A 2D query molfile for a SMARTS pattern, or null if it doesn't parse. A plain SMILES
+ * reads too. The editor reopens it as a query, so atom lists (an 'L' atom with an ALS
+ * line) and query bonds ("any", "single or aromatic") survive — a molecule molfile
+ * would lose them.
+ *
+ * RDKit's own depictor draws it, never CoordGen: a pattern's ring sizes are not
+ * measured before the layout runs, and CoordGen does not terminate on macrocycles.
+ */
+export function queryMolfileFor(smarts: string): Promise<string | null> {
+  return withParsed(
+    smarts,
+    (rdkit, input) => rdkit.get_qmol(input),
+    (query) => {
+      if (query.get_num_atoms() === 0) return null;
+      query.set_new_coords(false);
+      return query.get_molblock();
+    },
+  );
+}
+
 /* ── Depiction ──────────────────────────────────────────────────── */
 
 /** Sentinel highlight colour (pure magenta) — swapped for a theme token after drawing. */
@@ -308,8 +426,74 @@ export interface DepictOptions {
  * without introducing colour tokens. Highlights are drawn behind the bonds
  * in the primary tint (--vbds-primary-border), so the fragment stays legible.
  */
+/* ── Depiction cache ────────────────────────────────────────────── */
+
+/**
+ * Search results draw their thumbnails on every render — 24 per text search, up to 60
+ * wide structures per structure search — and drawing is the costly part. Drawings are
+ * kept on globalThis, like the store, so they survive hot reload. Only a successful
+ * drawing is kept: a refused structure is checked again on every call, as before.
+ *
+ * The key holds the input and every option that changes the drawing (size and
+ * highlight), so a thumbnail is never served at another size or with another highlight.
+ * A hit moves its entry to the back of the map, so the front is always the least
+ * recently used entry, and that is the one the cap evicts.
+ */
+const DEPICTION_CACHE_LIMIT = 500;
+
+interface DepictionCache {
+  svg: Map<string, string>;
+  hits: number;
+  misses: number;
+}
+
+declare global {
+  var __astraDepictions: DepictionCache | undefined;
+}
+
+function depictionCache(): DepictionCache {
+  return (globalThis.__astraDepictions ??= { svg: new Map(), hits: 0, misses: 0 });
+}
+
+function rememberDepiction(cache: DepictionCache, key: string, svg: string): void {
+  cache.svg.delete(key);
+  cache.svg.set(key, svg);
+  while (cache.svg.size > DEPICTION_CACHE_LIMIT) {
+    const oldest = cache.svg.keys().next().value;
+    if (oldest === undefined) break;
+    cache.svg.delete(oldest);
+  }
+}
+
+/** Entries held, lookups served from the cache, and lookups that drew or failed, since the process started. */
+export function depictionCacheStats(): { entries: number; hits: number; misses: number; limit: number } {
+  const cache = depictionCache();
+  return { entries: cache.svg.size, hits: cache.hits, misses: cache.misses, limit: DEPICTION_CACHE_LIMIT };
+}
+
+/** A depiction, and whether it was served from the cache rather than drawn. */
+export interface Depiction {
+  svg: string | null;
+  cached: boolean;
+}
+
 export function depictStructure(smiles: string, options: DepictOptions = {}): Promise<string | null> {
+  return depictStructureCached(smiles, options).then((depiction) => depiction.svg);
+}
+
+/** `depictStructure`, also reporting whether the drawing came from the cache. */
+export function depictStructureCached(smiles: string, options: DepictOptions = {}): Promise<Depiction> {
   const { width = 240, height = 180, highlight } = options;
+  const cache = depictionCache();
+  // JSON, not a separator: a CXSMILES suffix can contain any character.
+  const key = JSON.stringify([smiles.trim(), width, height, highlight ?? null]);
+  const known = cache.svg.get(key);
+  if (known !== undefined) {
+    cache.hits += 1;
+    rememberDepiction(cache, key, known);
+    return Promise.resolve({ svg: known, cached: true });
+  }
+  cache.misses += 1;
   return withMol(smiles, (mol) => {
     const svg = mol.get_svg_with_highlights(
       JSON.stringify({
@@ -329,7 +513,11 @@ export function depictStructure(smiles: string, options: DepictOptions = {}): Pr
       }),
     );
     return themeSvg(svg);
-  }).then((svg) => (svg && UNSAFE_SVG.test(svg) ? null : svg));
+  }).then((svg) => {
+    const depicted = svg && UNSAFE_SVG.test(svg) ? null : svg;
+    if (depicted) rememberDepiction(cache, key, depicted);
+    return { svg: depicted, cached: false };
+  });
 }
 
 /**

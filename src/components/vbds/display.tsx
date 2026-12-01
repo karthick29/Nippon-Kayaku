@@ -14,6 +14,10 @@ import { cx } from '@/lib/cn';
 
 export type Tone = 'neutral' | 'primary' | 'secondary' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
 
+/** Heading level for card and empty-state titles. Pick the level that fits the page outline. */
+export type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
+const HEADING_TAGS = { 1: 'h1', 2: 'h2', 3: 'h3', 4: 'h4', 5: 'h5', 6: 'h6' } as const;
+
 /* ── Card ───────────────────────────────────────────────────────── */
 
 export interface CardProps extends HTMLAttributes<HTMLDivElement> {
@@ -44,15 +48,18 @@ export function CardHeader({
   title,
   subtitle,
   action,
+  headingLevel = 3,
 }: {
   title: ReactNode;
   subtitle?: ReactNode;
   action?: ReactNode;
+  headingLevel?: HeadingLevel;
 }) {
+  const Title = HEADING_TAGS[headingLevel];
   return (
     <div className="vbds-card__header">
       <div style={{ minWidth: 0 }}>
-        <h3 className="vbds-card__title">{title}</h3>
+        <Title className="vbds-card__title">{title}</Title>
         {subtitle && <p className="vbds-card__subtitle">{subtitle}</p>}
       </div>
       {action}
@@ -137,6 +144,8 @@ export interface EmptyStateProps {
   tone?: 'neutral' | 'danger';
   size?: 'sm' | 'md';
   className?: string;
+  /** Heading level of the title. Defaults to 3, so heading navigation reaches the message. */
+  headingLevel?: HeadingLevel;
 }
 
 export function EmptyState({
@@ -147,7 +156,9 @@ export function EmptyState({
   tone = 'neutral',
   size = 'md',
   className,
+  headingLevel = 3,
 }: EmptyStateProps) {
+  const Title = HEADING_TAGS[headingLevel];
   return (
     <div
       className={cx(
@@ -160,7 +171,7 @@ export function EmptyState({
       <span className="vbds-empty__icon" aria-hidden="true">
         {icon ?? <Inbox size={22} />}
       </span>
-      <span className="vbds-empty__title">{title}</span>
+      <Title className="vbds-empty__title">{title}</Title>
       {description && <span className="vbds-empty__desc">{description}</span>}
       {action && <span className="vbds-empty__action">{action}</span>}
     </div>
@@ -245,8 +256,9 @@ export function Avatar({ name, src, size = 'md', square, color, className, title
     .map((w) => w[0]!.toUpperCase())
     .join('');
 
+  // The label uses the on-primary token. A caller-supplied fill must keep that label readable.
   const style: CSSProperties | undefined = color
-    ? { background: color, color: '#fff' }
+    ? { background: color, color: 'var(--vbds-on-primary)' }
     : undefined;
 
   return (
@@ -260,7 +272,13 @@ export function Avatar({ name, src, size = 'md', square, color, className, title
       )}
       style={style}
     >
-      {src ? <img src={src} alt="" /> : initials || '•'}
+      {src ? (
+        // Avatars take an arbitrary image URL, which next/image cannot optimise without a loader.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={src} alt="" />
+      ) : (
+        initials || '•'
+      )}
     </span>
   );
 }

@@ -7,6 +7,7 @@ import { Badge, Button, Divider, TextField } from '@/components/vbds';
 import { LogoMark } from '@/components/shell/Logo';
 import { ROLE_LABELS } from '@/server/rbac';
 import { signInAction, type SignInState } from '@/server/actions/auth';
+import { COMPANY_NAME, EMAIL_DOMAIN, PRODUCT_NAME } from '@/lib/brand';
 
 interface DemoAccount {
   name: string;
@@ -15,10 +16,23 @@ interface DemoAccount {
   title?: string;
 }
 
-export function SignInForm({ accounts }: { accounts: DemoAccount[] }) {
+export function SignInForm({
+  accounts,
+  demoPassword,
+  next,
+}: {
+  accounts: DemoAccount[];
+  /**
+   * The password the demo accounts use. Null outside development, which hides the demo accounts and
+   * leaves the password empty. Passed in from the server so a production bundle never contains it.
+   */
+  demoPassword: string | null;
+  /** Validated same-origin path to return to after sign-in, or '' for the dashboard. */
+  next: string;
+}) {
   const [state, formAction, pending] = useActionState<SignInState, FormData>(signInAction, {});
   const [email, setEmail] = useState(accounts[0]?.email ?? '');
-  const [password, setPassword] = useState('astra-demo');
+  const [password, setPassword] = useState(demoPassword ?? '');
 
   return (
     <div className="astra-auth">
@@ -27,7 +41,7 @@ export function SignInForm({ accounts }: { accounts: DemoAccount[] }) {
           <LogoMark size={40} />
           <div>
             <div style={{ fontSize: 'var(--vbds-headline-size)', fontWeight: 700, letterSpacing: '0.04em' }}>
-              nipponkayaku
+              {PRODUCT_NAME}
             </div>
             <div
               style={{
@@ -38,7 +52,7 @@ export function SignInForm({ accounts }: { accounts: DemoAccount[] }) {
                 color: 'var(--vbds-text-tertiary)',
               }}
             >
-              Nippon Kayaku · Chemical Intelligence
+              {COMPANY_NAME} · Chemical Intelligence
             </div>
           </div>
         </div>
@@ -53,7 +67,7 @@ export function SignInForm({ accounts }: { accounts: DemoAccount[] }) {
             marginBottom: 'var(--vbds-space-24)',
           }}
         >
-          Use your Nippon Kayaku account to continue.
+          Use your {COMPANY_NAME} account to continue.
         </p>
 
         {state.error && (
@@ -64,11 +78,12 @@ export function SignInForm({ accounts }: { accounts: DemoAccount[] }) {
         )}
 
         <form action={formAction} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--vbds-space-16)' }}>
+          <input type="hidden" name="from" value={next} />
           <TextField
             name="email"
             type="email"
             label="Email address"
-            placeholder="name@nipponkayaku.example.com"
+            placeholder={`name@${EMAIL_DOMAIN}`}
             leadingIcon={<Mail size={15} />}
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -99,41 +114,45 @@ export function SignInForm({ accounts }: { accounts: DemoAccount[] }) {
           </Button>
         </form>
 
-        <div style={{ margin: 'var(--vbds-space-24) 0 var(--vbds-space-16)' }}>
-          <Divider label="Demo accounts" />
-        </div>
+        {demoPassword !== null && accounts.length > 0 && (
+          <>
+            <div style={{ margin: 'var(--vbds-space-24) 0 var(--vbds-space-16)' }}>
+              <Divider label="Demo accounts" />
+            </div>
 
-        <p
-          style={{
-            fontSize: 'var(--vbds-caption-size)',
-            color: 'var(--vbds-text-tertiary)',
-            marginBottom: 'var(--vbds-space-12)',
-          }}
-        >
-          Pick a role to explore the seeded workspace. Any password of four or more characters works.
-        </p>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {accounts.slice(0, 4).map((account) => (
-            <button
-              key={account.email}
-              type="button"
-              className="astra-auth__account"
-              onClick={() => {
-                setEmail(account.email);
-                setPassword('astra-demo');
+            <p
+              style={{
+                fontSize: 'var(--vbds-caption-size)',
+                color: 'var(--vbds-text-tertiary)',
+                marginBottom: 'var(--vbds-space-12)',
               }}
             >
-              <span style={{ minWidth: 0, textAlign: 'left' }}>
-                <span className="astra-auth__account-name">{account.name}</span>
-                <span className="astra-auth__account-title">{account.title}</span>
-              </span>
-              <Badge tone="primary" size="sm">
-                {ROLE_LABELS[account.role]}
-              </Badge>
-            </button>
-          ))}
-        </div>
+              Pick a role to explore the seeded workspace. Any password of four or more characters works.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {accounts.map((account) => (
+                <button
+                  key={account.email}
+                  type="button"
+                  className="astra-auth__account"
+                  onClick={() => {
+                    setEmail(account.email);
+                    setPassword(demoPassword ?? '');
+                  }}
+                >
+                  <span style={{ minWidth: 0, textAlign: 'left' }}>
+                    <span className="astra-auth__account-name">{account.name}</span>
+                    <span className="astra-auth__account-title">{account.title}</span>
+                  </span>
+                  <Badge tone="primary" size="sm">
+                    {ROLE_LABELS[account.role]}
+                  </Badge>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 # ASTRA
 
-**Chemical intelligence platform for Nippon Kayaku.**
+**Chemical intelligence platform for Acme Chemicals** (placeholder client name — set in `src/lib/brand.ts`).
 
 Search chemicals by name, CAS number, synonym, formula, manufacturing capability or **chemical
 structure**; trace how each product is made and what depends on it; and manage products, suppliers
@@ -49,6 +49,7 @@ in `src/server/auth.ts`, not a security control.
 | `npm run typecheck` | `tsc --noEmit` — passes with zero errors |
 | `npm run check:structures` | Verifies every seed structure against its formula, weight and InChIKey, and every route input's SMILES and CAS — run after editing seed chemistry |
 | `npm run check:drawing` | Verifies how a drawing from the structure editor is read: query features, reactions, change detection and SMILES-vs-SMARTS — run after editing `src/lib/drawing.ts` |
+| `npm run docs:pdf` | Rebuilds the PDF handbooks and the proposal in `docs/` from `scripts/docs/` (needs Chrome, and network for React Flow from a CDN) |
 | `npm run lint` | Next.js lint |
 | `npm run db:generate` | Generate the Prisma client |
 | `npm run db:push` | Push `schema.prisma` to PostgreSQL |
@@ -131,6 +132,11 @@ Lucide · Prisma · PostgreSQL · jose · RDKit.js (server-side, WASM) · Ketche
 | [`docs/DATA-MODEL.md`](docs/DATA-MODEL.md) | Entity model, Prisma schema walkthrough, seed data provenance |
 | [`docs/API.md`](docs/API.md) | Every REST endpoint, request/response shapes, error envelope |
 | [`docs/USER-FLOWS.md`](docs/USER-FLOWS.md) | Information architecture and the main task flows |
+| [`docs/proposal/VelBloomTech-ASTRA-Proposal.pdf`](docs/proposal/VelBloomTech-ASTRA-Proposal.pdf) | Client proposal from VelBloomTech, with product screenshots |
+| [`docs/PRD.md`](docs/PRD.md) | Product requirements: goals, users, requirements with status, risks |
+| [`docs/ASTRA-Functional-Flows.pdf`](docs/ASTRA-Functional-Flows.pdf) | Functional flows: what each module does — triggers, inputs, rules, outputs — with its business rules |
+| [`docs/ASTRA-Implementation-Flows.pdf`](docs/ASTRA-Implementation-Flows.pdf) | Technical flows: how each page and feature is implemented for every page and feature |
+| [`docs/ASTRA-Test-Steps.pdf`](docs/ASTRA-Test-Steps.pdf) | 65 manual test cases with steps and expected results |
 | [`CLAUDE.md`](CLAUDE.md) | Conventions and gotchas for anyone (human or agent) working in this repo |
 
 ---

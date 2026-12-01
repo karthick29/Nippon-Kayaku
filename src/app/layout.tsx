@@ -6,15 +6,16 @@ import '@fontsource/inter/700.css';
 import '@/styles/globals.css';
 import { Providers } from './providers';
 import { THEME_INIT_SCRIPT } from '@/components/shell/ThemeProvider';
+import { COMPANY_NAME, PRODUCT_NAME } from '@/lib/brand';
 
 export const metadata: Metadata = {
   title: {
-    default: 'nipponkayaku — Chemical Intelligence Platform',
-    template: '%s · nipponkayaku',
+    default: `${PRODUCT_NAME} — Chemical Intelligence Platform`,
+    template: `%s · ${PRODUCT_NAME}`,
   },
   description:
-    'nipponkayaku is the Nippon Kayaku chemical intelligence platform — search chemicals by name, CAS or capability, and manage products, suppliers and manufacturing capacity in one place.',
-  applicationName: 'nipponkayaku',
+    `${PRODUCT_NAME} is the ${COMPANY_NAME} chemical intelligence platform — search chemicals by name, CAS or capability, and manage products, suppliers and manufacturing capacity in one place.`,
+  applicationName: PRODUCT_NAME,
   robots: { index: false, follow: false }, // internal platform
 };
 

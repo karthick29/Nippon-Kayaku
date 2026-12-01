@@ -68,7 +68,7 @@
 }
 .vbds-skeleton--text {
   height: 12px;
-  border-radius: 6px;
+  border-radius: var(--vbds-radius-xs);
 }
 .vbds-skeleton--circle {
   border-radius: 50%;
@@ -87,7 +87,7 @@
   position: fixed;
   top: 50%;
   left: 50%;
-  transform: translate(-50%, -50%);
+  translate: -50% -50%;
   display: flex;
   flex-direction: column;
   gap: var(--vbds-space-12);
@@ -239,12 +239,35 @@
 .vbds-menu__item[data-highlighted] {
   background: var(--vbds-surface-2);
 }
+/* Menu items have no outline, so the keyboard highlight needs its own mark:
+   a 3px bar (about 5:1 against the surface, well above the 3:1 non-text floor). */
+.vbds-menu__item[data-highlighted] {
+  box-shadow: inset 3px 0 0 var(--vbds-primary);
+}
 .vbds-menu__item--danger {
   color: var(--vbds-danger);
 }
 .vbds-menu__item--danger:hover,
 .vbds-menu__item--danger[data-highlighted] {
   background: var(--vbds-danger-subtle);
+}
+.vbds-menu__item--danger[data-highlighted] {
+  box-shadow: inset 3px 0 0 var(--vbds-danger);
+}
+/* Checkbox glyph for MenuCheckboxItem. The tick is a Lucide Check drawn in currentColor. */
+.vbds-menu__check {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--vbds-border-strong);
+  border-radius: var(--vbds-radius-2xs);
+  color: var(--vbds-on-primary);
+}
+.vbds-menu__check--checked {
+  background: var(--vbds-primary);
+  border-color: var(--vbds-primary);
 }
 .vbds-menu__item[data-disabled] {
   opacity: 0.45;
@@ -284,4 +307,16 @@
   box-shadow: var(--vbds-shadow-raised);
   z-index: 103;
   animation: vbds-fade var(--vbds-duration) var(--vbds-ease);
+}
+
+/* Reduced motion: no looping VBDS animation runs. These three classes are the only
+   infinite animations in src/styles (`animation: vbds-spin|vbds-shimmer ... infinite`).
+   A spinner stays on screen as a static ring. Loading is still shown by the element
+   that renders it, so the signal does not depend on the motion. */
+@media (prefers-reduced-motion: reduce) {
+  .vbds-spinner,
+  .vbds-button__spinner,
+  .vbds-skeleton {
+    animation: none;
+  }
 }

@@ -6,6 +6,7 @@ import { auth } from '@/server/auth';
 import { can } from '@/server/rbac';
 import { repo } from '@/server/repo';
 import { ProductEditForm } from './ProductEditForm';
+import { PRODUCT_NAME } from '@/lib/brand';
 
 export const metadata: Metadata = { title: 'Edit product' };
 export const dynamic = 'force-dynamic';
@@ -25,7 +26,7 @@ export default async function EditProductPage({ params }: { params: Params }) {
         title={`Edit ${product.name}`}
         subtitle="Changes are recorded in the product's history with a field-level diff."
         crumbs={[
-          { label: 'nipponkayaku', href: '/dashboard' },
+          { label: PRODUCT_NAME, href: '/dashboard' },
           { label: 'Products', href: '/products' },
           { label: product.name, href: `/products/${product.slug}` },
           { label: 'Edit' },

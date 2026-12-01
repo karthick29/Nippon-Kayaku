@@ -55,6 +55,16 @@ export function routeEdges(routes: Array<Pick<SynthesisRoute, 'id' | 'name' | 'p
   );
 }
 
+/**
+ * Keeps only the edges whose both ends are live products. A removed product is
+ * never part of the graph: where-used traversal must not pass through it, so
+ * its edges are dropped before tracing. Live products that used it keep their
+ * other edges, and the route still lists the removed input (marked removed).
+ */
+export function liveEdges(edges: RouteEdge[], isLive: (productId: string) => boolean): RouteEdge[] {
+  return edges.filter((edge) => isLive(edge.from) && isLive(edge.to));
+}
+
 export interface TracedConsumer {
   productId: string;
   depth: number;
@@ -170,50 +180,58 @@ export function buildSynthesisMap(args: {
     }
   };
 
+  // Semantics for removed (soft-deleted) products, applied to both directions:
+  //   · a removed product is never drawn as a node, and never an edge end;
+  //   · a live product whose route has a removed input is still drawn; the route
+  //     table marks that input "Removed from catalogue".
   nodes.set(focus.id, { id: focus.id, label: focus.name, detail: 'This product', kind: 'focus', layer: 0 });
 
-  // Upstream: breadth-first so each catalogue product lands at its nearest layer.
-  let frontier = [focus.id];
-  for (let depth = 1; depth <= MAP_DEPTH && frontier.length; depth += 1) {
-    const next: string[] = [];
-    for (const productId of frontier) {
-      const route = routeFor(productId);
-      for (const input of route?.inputs ?? []) {
-        if (input.product) {
-          const id = input.product.id;
-          if (!nodes.has(id)) {
-            const risk = supplyRisk(input.product.companyCount);
-            nodes.set(id, {
-              id,
-              label: input.product.name,
-              detail: `${ROUTE_ROLE_LABELS[input.role]} · ${SUPPLY_WORDS[risk](input.product.companyCount)}`,
-              kind: 'catalogue',
-              layer: -depth,
-              href: `/products/${input.product.slug}?tab=synthesis`,
-              risk,
-            });
-            next.push(id);
-          }
-          addEdge({ from: id, to: productId, role: input.role });
-        } else {
-          // External substances are per-route leaves: the same name in two routes is two facts.
-          const id = `ext:${input.id}`;
+  // Upstream. A catalogue product sits at the deepest layer it is reached at, so every
+  // edge runs from a deeper layer into a shallower one. A product reached again by a
+  // longer chain moves outward, and its own inputs move with it. Nothing past MAP_DEPTH is drawn.
+  const distance = new Map<string, number>([[focus.id, 0]]);
+  const expand = (productId: string, from: number) => {
+    for (const input of routeFor(productId)?.inputs ?? []) {
+      const layer = from + 1;
+      if (layer > MAP_DEPTH || input.product?.deleted) continue;
+      if (input.product) {
+        const id = input.product.id;
+        if (id === focus.id) continue;
+        if ((distance.get(id) ?? 0) < layer) {
+          distance.set(id, layer);
+          const risk = supplyRisk(input.product.companyCount);
           nodes.set(id, {
             id,
-            label: input.externalName ?? 'Unnamed input',
-            detail: `${ROUTE_ROLE_LABELS[input.role]} · External`,
-            kind: 'external',
-            layer: -depth,
+            label: input.product.name,
+            detail: `${ROUTE_ROLE_LABELS[input.role]} · ${SUPPLY_WORDS[risk](input.product.companyCount)}`,
+            kind: 'catalogue',
+            layer: -layer,
+            href: `/products/${input.product.slug}?tab=synthesis`,
+            risk,
           });
-          addEdge({ from: id, to: productId, role: input.role });
+          expand(id, layer);
         }
+        addEdge({ from: id, to: productId, role: input.role });
+      } else {
+        // External substances are per-route leaves: the same name in two routes is two facts.
+        const id = `ext:${input.id}`;
+        nodes.set(id, {
+          id,
+          label: input.externalName ?? 'Unnamed input',
+          detail: `${ROUTE_ROLE_LABELS[input.role]} · External`,
+          kind: 'external',
+          layer: -layer,
+        });
+        addEdge({ from: id, to: productId, role: input.role });
       }
     }
-    frontier = next;
-  }
+  };
+  expand(focus.id, 0);
 
-  // Downstream: where-used is already shortest-chain-per-product.
-  for (const entry of whereUsed.filter((e) => e.depth <= MAP_DEPTH)) {
+  // Downstream: where-used is already shortest-chain-per-product, and never passes
+  // through a removed product. The check here keeps a removed product off the map
+  // even if an adapter ever hands one over.
+  for (const entry of whereUsed.filter((e) => e.depth <= MAP_DEPTH && !e.product.deleted)) {
     const id = entry.product.id;
     if (!nodes.has(id)) {
       nodes.set(id, {
@@ -229,7 +247,17 @@ export function buildSynthesisMap(args: {
     addEdge({ from, to: id, role: entry.role });
   }
 
-  return { nodes: [...nodes.values()], edges };
+  // Every edge must run from a lower layer to a higher one. The walks above already
+  // guarantee this; the filter drops any edge a cycle in the data would point backwards
+  // (or whose end is not drawn), rather than drawing it across its own column.
+  const layerOf = new Map([...nodes].map(([id, node]) => [id, node.layer]));
+  const ordered = edges.filter((edge) => {
+    const from = layerOf.get(edge.from);
+    const to = layerOf.get(edge.to);
+    return from !== undefined && to !== undefined && from < to;
+  });
+
+  return { nodes: [...nodes.values()], edges: ordered };
 }
 
 const SUPPLY_WORDS: Record<SupplyRisk, (count: number) => string> = {
@@ -265,7 +293,11 @@ const PAD = 12;
  * vertically on the tallest one.
  */
 export function layoutSynthesisMap(map: SynthesisMap): MapLayout {
+  // Columns are the layers that have nodes, in order. A column's position is its index in
+  // this list, never its layer number, so a gap in the numbers can't push a node outside
+  // the width computed from the columns that exist.
   const layers = [...new Set(map.nodes.map((n) => n.layer))].sort((a, b) => a - b);
+  const columnOf = new Map(layers.map((layer, index) => [layer, index]));
   const byLayer = new Map(layers.map((l) => [l, map.nodes.filter((n) => n.layer === l)]));
   const tallest = Math.max(...layers.map((l) => byLayer.get(l)!.length));
   const height = PAD * 2 + tallest * NODE_H + (tallest - 1) * ROW_GAP;
@@ -285,22 +317,24 @@ export function layoutSynthesisMap(map: SynthesisMap): MapLayout {
     return ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : Number.POSITIVE_INFINITY;
   };
 
-  place(0);
-  for (const direction of [-1, 1]) {
-    for (let layer = direction; byLayer.has(layer); layer += direction) {
-      const column = byLayer.get(layer)!;
-      const keyed = column.map((node, index) => ({ node, index, key: barycentre(node, layer - direction) }));
-      // Stable: ties keep insertion (route) order.
-      keyed.sort((a, b) => a.key - b.key || a.index - b.index);
-      byLayer.set(layer, keyed.map((k) => k.node));
-      place(layer);
-    }
-  }
+  // The product (layer 0) is always drawn. Sweep outward from it: downstream columns to
+  // the right, upstream columns to the left, each ordered against the column it touches.
+  const sweep = (layer: number, neighbourLayer: number) => {
+    const column = byLayer.get(layer)!;
+    const keyed = column.map((node, index) => ({ node, index, key: barycentre(node, neighbourLayer) }));
+    // Stable: ties keep insertion (route) order.
+    keyed.sort((a, b) => a.key - b.key || a.index - b.index);
+    byLayer.set(layer, keyed.map((k) => k.node));
+    place(layer);
+  };
+  const focusColumn = columnOf.get(0) ?? 0;
+  place(layers[focusColumn]!);
+  for (let c = focusColumn + 1; c < layers.length; c += 1) sweep(layers[c]!, layers[c - 1]!);
+  for (let c = focusColumn - 1; c >= 0; c -= 1) sweep(layers[c]!, layers[c + 1]!);
 
-  const minLayer = layers[0]!;
   const nodes = map.nodes.map((node) => ({
     ...node,
-    x: PAD + (node.layer - minLayer) * (NODE_W + COL_GAP),
+    x: PAD + columnOf.get(node.layer)! * (NODE_W + COL_GAP),
     y: rowY.get(node.id)!,
   }));
   return {

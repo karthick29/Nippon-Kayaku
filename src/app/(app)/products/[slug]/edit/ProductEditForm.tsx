@@ -3,12 +3,12 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Plus, Save, X } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { toast } from 'sonner';
 import type { Application, ProductCategory, ProductRow, ProductStatus } from '@/lib/types';
 import { StructureField } from '@/components/chem/StructureField';
-import { Button, Card, SearchField, Select, TextArea, TextField } from '@/components/vbds';
+import { Button, Card, Dialog, SearchField, Select, TextArea, TextField } from '@/components/vbds';
 import { productBasicsSchema, type ProductBasicsValues } from '@/lib/validation';
 
 const STATUSES: ProductStatus[] = ['Commercial', 'Development', 'Pilot', 'Discontinued'];
@@ -26,6 +26,8 @@ export function ProductEditForm({
   const [synonyms, setSynonyms] = useState<string[]>(product.synonyms);
   const [synonymDraft, setSynonymDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const saved = useRef(false);
 
   const form = useForm<ProductBasicsValues>({
     resolver: zodResolver(productBasicsSchema),
@@ -35,13 +37,31 @@ export function ProductEditForm({
       casNumber: product.casNumber,
       smiles: product.smiles ?? '',
       molecularFormula: product.molecularFormula ?? '',
-      molecularWeight: product.molecularWeight,
+      molecularWeight: product.molecularWeight ?? undefined,
       applicationId: product.applicationId,
       categoryId: product.categoryId,
       status: product.status,
       description: product.description ?? '',
     },
   });
+
+  const synonymsChanged =
+    synonyms.length !== product.synonyms.length || synonyms.some((synonym, i) => synonym !== product.synonyms[i]);
+  const dirty = form.formState.isDirty || synonymsChanged;
+
+  // Reloading or closing the tab would lose unsaved edits, so the browser asks first.
+  useEffect(() => {
+    if (!dirty) return;
+    function warnBeforeLeaving(event: BeforeUnloadEvent) {
+      if (!saved.current) event.preventDefault();
+    }
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [dirty]);
+
+  function leave() {
+    router.push(`/products/${product.slug}`);
+  }
 
   function addSynonym() {
     const value = synonymDraft.trim();
@@ -60,8 +80,10 @@ export function ProductEditForm({
           ...values,
           // '' only when clearing an existing structure — otherwise the audit log records a no-op change.
           smiles: values.smiles || (product.smiles ? '' : undefined),
-          molecularFormula: values.molecularFormula || undefined,
-          description: values.description || undefined,
+          // null clears a field the user emptied. An absent key would mean "unchanged".
+          molecularFormula: values.molecularFormula || null,
+          molecularWeight: values.molecularWeight ?? null,
+          description: values.description || null,
           synonyms,
         }),
       });
@@ -80,6 +102,7 @@ export function ProductEditForm({
         throw new Error(body.error?.message ?? 'Could not save');
       }
 
+      saved.current = true;
       toast.success('Product updated');
       router.push(`/products/${body.data!.slug}`);
       router.refresh();
@@ -91,6 +114,7 @@ export function ProductEditForm({
   }
 
   return (
+    <>
     <form onSubmit={form.handleSubmit(save)}>
       <Card padding="lg">
         <div className="astra-form-grid">
@@ -217,7 +241,7 @@ export function ProductEditForm({
       </Card>
 
       <div className="astra-wizard__footer">
-        <Button variant="ghost" href={`/products/${product.slug}`}>
+        <Button variant="ghost" onClick={() => (dirty ? setDiscardOpen(true) : leave())}>
           Cancel
         </Button>
         <span style={{ flex: 1 }} />
@@ -226,5 +250,20 @@ export function ProductEditForm({
         </Button>
       </div>
     </form>
+
+      <Dialog
+        open={discardOpen}
+        onOpenChange={setDiscardOpen}
+        tone="danger"
+        title="Discard your changes?"
+        description="Edits you have not saved will be lost."
+        cancelLabel="Keep editing"
+        confirmLabel="Discard changes"
+        onConfirm={() => {
+          setDiscardOpen(false);
+          leave();
+        }}
+      />
+    </>
   );
 }

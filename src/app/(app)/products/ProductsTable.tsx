@@ -16,7 +16,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type { ColumnDef } from '@tanstack/react-table';
-import type { Application, ProductCategory, ProductRow, ProductStatus, Role } from '@/lib/types';
+import type { Application, ProductRow, ProductStatus, Role } from '@/lib/types';
 import { DataTable } from '@/components/data-table/DataTable';
 import {
   Avatar,
@@ -32,9 +32,11 @@ import {
 } from '@/components/vbds';
 import { statusTone } from '@/lib/status';
 import { formatDate } from '@/lib/format';
+import { BULK_ID_LIMIT } from '@/lib/validation';
 import { can } from '@/server/rbac';
 import type { ExportColumn } from '@/lib/export';
 import { ImportDialog } from './ImportDialog';
+import { DuplicateProductDialog } from './DuplicateProductDialog';
 
 /* ════════════════════════════════════════════════════════════════════
    Products table.
@@ -46,24 +48,29 @@ import { ImportDialog } from './ImportDialog';
 
 const STATUSES: ProductStatus[] = ['Commercial', 'Development', 'Pilot', 'Discontinued'];
 
+// Module-level so DataTable's props keep the same identity from render to render.
+const rowId = (product: ProductRow) => product.id;
+const rowLabel = (product: ProductRow) => product.name;
+
 export function ProductsTable({
   products,
   applications,
-  categories,
   role,
 }: {
   products: ProductRow[];
   applications: Application[];
-  categories: ProductCategory[];
   role: Role;
 }) {
   const router = useRouter();
   const [statusFilter, setStatusFilter] = useState('');
   const [applicationFilter, setApplicationFilter] = useState('');
-  const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string; clear?: () => void } | null>(
+    null,
+  );
   const [bulkStatus, setBulkStatus] = useState<{ ids: string[]; clear: () => void } | null>(null);
   const [bulkStatusValue, setBulkStatusValue] = useState<ProductStatus>('Commercial');
   const [importOpen, setImportOpen] = useState(false);
+  const [duplicateOf, setDuplicateOf] = useState<ProductRow | null>(null);
   const [busy, setBusy] = useState(false);
 
   const canEdit = can(role, 'product:update');
@@ -80,18 +87,27 @@ export function ProductsTable({
     [products, statusFilter, applicationFilter],
   );
 
-  async function mutate(input: RequestInfo, init: RequestInit, successMessage: string) {
+  /** Sends one write. Returns its data, or null after showing the failure. The success toast is built from the data. */
+  async function mutate<T>(
+    input: RequestInfo,
+    init: RequestInit,
+    successMessage: (data: T) => string,
+  ): Promise<T | null> {
     setBusy(true);
     try {
       const response = await fetch(input, init);
-      const body = (await response.json()) as { error?: { message: string } };
-      if (!response.ok) throw new Error(body.error?.message ?? 'Request failed');
-      toast.success(successMessage);
+      const body = (await response.json()) as { data?: T; error?: { message: string; fields?: Record<string, string> } };
+      // A 422 says "Validation failed" in general; the first field message says what to change.
+      const fieldMessage = body.error?.fields ? Object.values(body.error.fields)[0] : undefined;
+      if (!response.ok || body.data === undefined) {
+        throw new Error(fieldMessage ?? body.error?.message ?? 'Request failed');
+      }
+      toast.success(successMessage(body.data));
       router.refresh();
-      return true;
+      return body.data;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Something went wrong');
-      return false;
+      return null;
     } finally {
       setBusy(false);
     }
@@ -105,8 +121,10 @@ export function ProductsTable({
         size: 64,
         enableSorting: false,
         cell: ({ row, table }) => {
+          // row.index is the position in the whole data set, so count from the row's place on this page.
           const { pageIndex, pageSize } = table.getState().pagination;
-          return <span className="astra-table__num">{pageIndex * pageSize + row.index + 1}</span>;
+          const position = table.getRowModel().rows.findIndex((r) => r.id === row.id);
+          return <span className="astra-table__num">{pageIndex * pageSize + position + 1}</span>;
         },
       },
       {
@@ -196,7 +214,9 @@ export function ProductsTable({
         enableResizing: false,
         cell: ({ row }) => (
           <Menu
-            trigger={<IconButton size="sm" icon={<MoreHorizontal size={15} />} label="Row actions" />}
+            trigger={
+              <IconButton size="sm" icon={<MoreHorizontal size={15} />} label={`Actions for ${row.original.name}`} />
+            }
           >
             <MenuItem icon={<Eye size={14} />} onSelect={() => router.push(`/products/${row.original.slug}`)}>
               View
@@ -216,16 +236,7 @@ export function ProductsTable({
               Companies ({row.original.companyCount})
             </MenuItem>
             {canCreate && (
-              <MenuItem
-                icon={<Copy size={14} />}
-                onSelect={() =>
-                  void mutate(
-                    `/api/products/${row.original.id}/duplicate`,
-                    { method: 'POST' },
-                    `Duplicated ${row.original.name}`,
-                  )
-                }
-              >
+              <MenuItem icon={<Copy size={14} />} onSelect={() => setDuplicateOf(row.original)}>
                 Duplicate
               </MenuItem>
             )}
@@ -272,12 +283,14 @@ export function ProductsTable({
       <DataTable
         data={rows}
         columns={columns}
-        getRowId={(p) => p.id}
+        getRowId={rowId}
+        getRowLabel={rowLabel}
+        initialPageSize={50}
         searchPlaceholder="Search products, CAS, synonyms…"
         exportColumns={exportColumns}
         exportName="astra-products"
         enableSelection={canEdit || canDelete}
-        stickyFirstColumn
+        stickyColumnId="name"
         emptyTitle="No products match these filters"
         emptyDescription="Clear a filter or widen the search to see more of the catalogue."
         emptyAction={
@@ -313,25 +326,32 @@ export function ProductsTable({
             )}
           </>
         }
-        bulkActions={(ids, clear) => (
-          <>
-            {canEdit && (
-              <Button variant="outlined" size="sm" icon={<Pencil size={13} />} onClick={() => setBulkStatus({ ids, clear })}>
-                Bulk edit
-              </Button>
-            )}
-            {canDelete && (
-              <Button
-                variant="danger"
-                size="sm"
-                icon={<Trash2 size={13} />}
-                onClick={() => setConfirmDelete({ ids, label: `${ids.length} products` })}
-              >
-                Delete
-              </Button>
-            )}
-          </>
-        )}
+        bulkActions={(ids, clear) =>
+          // The server refuses more than BULK_ID_LIMIT ids, so the bar offers no action until the selection is smaller.
+          ids.length > BULK_ID_LIMIT ? (
+            <span style={{ color: 'var(--vbds-danger)', fontSize: 'var(--vbds-caption-size)' }}>
+              Bulk actions work on up to {BULK_ID_LIMIT} rows at a time. Clear part of the selection to continue.
+            </span>
+          ) : (
+            <>
+              {canEdit && (
+                <Button variant="outlined" size="sm" icon={<Pencil size={13} />} onClick={() => setBulkStatus({ ids, clear })}>
+                  Bulk edit
+                </Button>
+              )}
+              {canDelete && (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  icon={<Trash2 size={13} />}
+                  onClick={() => setConfirmDelete({ ids, label: `${ids.length} products`, clear })}
+                >
+                  Delete
+                </Button>
+              )}
+            </>
+          )
+        }
       />
 
       <Dialog
@@ -340,22 +360,25 @@ export function ProductsTable({
         tone="danger"
         icon={<AlertTriangle size={18} />}
         title={`Delete ${confirmDelete?.label}?`}
-        description="Deleted products are removed from search, tables and reports. This is a soft delete — the record and its history stay in the audit log and can be restored by an administrator."
+        description="Deleted products are hidden from ASTRA: search, tables, reports and the synthesis graph stop showing them. The record is kept in the database. This build cannot restore a deleted product."
         cancelLabel="Cancel"
         confirmLabel="Delete"
         confirmLoading={busy}
         onConfirm={async () => {
           if (!confirmDelete) return;
-          const ok = await mutate(
+          const result = await mutate<{ deleted: number }>(
             '/api/products/bulk',
             {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ids: confirmDelete.ids }),
             },
-            `Deleted ${confirmDelete.label}`,
+            ({ deleted }) => `Deleted ${deleted} ${deleted === 1 ? 'product' : 'products'}`,
           );
-          if (ok) setConfirmDelete(null);
+          if (result) {
+            confirmDelete.clear?.();
+            setConfirmDelete(null);
+          }
         }}
       />
 
@@ -369,16 +392,16 @@ export function ProductsTable({
         confirmLoading={busy}
         onConfirm={async () => {
           if (!bulkStatus) return;
-          const ok = await mutate(
+          const result = await mutate<{ updated: number }>(
             '/api/products/bulk',
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ ids: bulkStatus.ids, patch: { status: bulkStatusValue } }),
             },
-            `Updated ${bulkStatus.ids.length} products`,
+            ({ updated }) => `Updated ${updated} ${updated === 1 ? 'product' : 'products'}`,
           );
-          if (ok) {
+          if (result) {
             bulkStatus.clear();
             setBulkStatus(null);
           }
@@ -393,13 +416,15 @@ export function ProductsTable({
         />
       </Dialog>
 
-      <ImportDialog
-        open={importOpen}
-        onOpenChange={setImportOpen}
-        applications={applications}
-        categories={categories}
-        onImported={() => router.refresh()}
+      <DuplicateProductDialog
+        open={duplicateOf !== null}
+        onOpenChange={(open) => !open && setDuplicateOf(null)}
+        productId={duplicateOf?.id ?? ''}
+        productName={duplicateOf?.name ?? ''}
+        onDuplicated={() => router.refresh()}
       />
+
+      <ImportDialog open={importOpen} onOpenChange={setImportOpen} onImported={() => router.refresh()} />
     </>
   );
 }

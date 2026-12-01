@@ -1,21 +1,19 @@
 'use client';
 
 import { Monitor, Moon, Rows3, Rows4, Sun } from 'lucide-react';
-import { Card, CardHeader, Divider, SegmentedControl, Switch } from '@/components/vbds';
+import { Card, CardHeader, Divider, SegmentedControl } from '@/components/vbds';
 import { useTheme } from '@/components/shell/ThemeProvider';
 import { useRecentSearches } from '@/components/shell/useRecentSearches';
-import { useState } from 'react';
 import { toast } from 'sonner';
+import { PRODUCT_NAME } from '@/lib/brand';
 
 export function PreferencesPanel() {
   const { theme, setTheme, density, setDensity } = useTheme();
   const { recents, clearRecents } = useRecentSearches();
-  const [tooltips, setTooltips] = useState(true);
-  const [confirmDestructive, setConfirmDestructive] = useState(true);
 
   return (
     <Card padding="md">
-      <CardHeader title="Preferences" subtitle="How ASTRA looks and behaves for you on this device." />
+      <CardHeader title="Preferences" subtitle={`How ${PRODUCT_NAME} looks and behaves for you on this device.`} />
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--vbds-space-20)' }}>
         <PreferenceRow
@@ -47,28 +45,6 @@ export function PreferencesPanel() {
               { value: 'compact', label: 'Compact', icon: <Rows4 size={13} /> },
               { value: 'comfortable', label: 'Comfortable', icon: <Rows3 size={13} /> },
             ]}
-          />
-        </PreferenceRow>
-
-        <Divider />
-
-        <PreferenceRow label="Tooltips" hint="Show helper tooltips on icon buttons and truncated table cells.">
-          <Switch checked={tooltips} onCheckedChange={setTooltips} label="Enabled" />
-        </PreferenceRow>
-
-        <Divider />
-
-        <PreferenceRow
-          label="Confirm destructive actions"
-          hint="Always ask before deleting a product or company. Strongly recommended."
-        >
-          <Switch
-            checked={confirmDestructive}
-            onCheckedChange={(next) => {
-              setConfirmDestructive(next);
-              if (!next) toast.warning('Delete confirmations disabled for this session.');
-            }}
-            label="Enabled"
           />
         </PreferenceRow>
 

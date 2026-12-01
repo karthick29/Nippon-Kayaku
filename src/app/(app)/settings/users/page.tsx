@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
 import { CircleSlash, Mail, ShieldCheck } from 'lucide-react';
 import { Avatar, Badge, Card, CardHeader } from '@/components/vbds';
 import { formatDate, formatRelative } from '@/lib/format';
-import { ROLE_LABELS } from '@/server/rbac';
+import { ROLE_LABELS, can } from '@/server/rbac';
 import { auth } from '@/server/auth';
 import { repo } from '@/server/repo';
 
@@ -10,14 +11,18 @@ export const metadata: Metadata = { title: 'Users · Settings' };
 export const dynamic = 'force-dynamic';
 
 export default async function UsersPage() {
-  const [users, session] = await Promise.all([repo.listUsers(), auth()]);
+  const session = await auth();
+  // The directory is for administrators only (user:manage). Hiding the nav item is not enough on its own.
+  if (!can(session?.user.role, 'user:manage')) redirect('/settings');
+
+  const users = await repo.listUsers();
 
   return (
     <Card padding="none">
       <div style={{ padding: 'var(--vbds-space-20) var(--vbds-space-20) 0' }}>
         <CardHeader
           title="Users"
-          subtitle={`${users.filter((u) => u.active).length} active of ${users.length} accounts. Roles are assigned here and enforced on every API route.`}
+          subtitle={`${users.filter((u) => u.active).length} active of ${users.length} accounts. Roles are defined in code, and changing a user's role is not available in this build.`}
         />
       </div>
 

@@ -2,6 +2,7 @@
 
 import { Bell, LogOut, Menu as MenuIcon, Moon, Plus, Search, Settings, Sun, User as UserIcon } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { useSyncExternalStore, type RefObject } from 'react';
 import type { Role } from '@/lib/types';
 import { Avatar, Badge, Button, IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, Tooltip } from '@/components/vbds';
 import { ROLE_LABELS, can } from '@/server/rbac';
@@ -15,25 +16,49 @@ export interface TopbarUser {
   title?: string;
 }
 
+/** Audit rows changed in the last 24 hours. `capped` means the real number may be higher. */
+export interface RecentChanges {
+  count: number;
+  capped: boolean;
+}
+
+const noopSubscribe = () => () => {};
+const isMacPlatform = () => /Mac|iPhone|iPad/.test(navigator.platform);
+
 export function Topbar({
   user,
-  notificationCount,
+  recentChanges,
+  mobileNavOpen,
+  navToggleRef,
   onOpenSearch,
   onOpenMobileNav,
 }: {
   user: TopbarUser;
-  notificationCount: number;
+  recentChanges: RecentChanges;
+  mobileNavOpen: boolean;
+  navToggleRef: RefObject<HTMLButtonElement | null>;
   onOpenSearch: () => void;
   onOpenMobileNav: () => void;
 }) {
   const { theme, toggleTheme } = useTheme();
   const router = useRouter();
-  const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  // The server may run on a different platform from the browser, so the server snapshot ('Ctrl')
+  // is used for the server render and for hydration. The real platform is read only after that.
+  const mac = useSyncExternalStore(noopSubscribe, isMacPlatform, () => false);
+  const changesLabel = recentChanges.capped ? `${recentChanges.count} or more` : String(recentChanges.count);
+  const changesNoun = recentChanges.count === 1 && !recentChanges.capped ? 'change' : 'changes';
 
   return (
     <header className="astra-topbar">
       <span className="astra-topbar__mobile-nav">
-        <IconButton icon={<MenuIcon size={17} />} label="Open navigation" onClick={onOpenMobileNav} />
+        <IconButton
+          ref={navToggleRef}
+          icon={<MenuIcon size={17} />}
+          label="Open navigation"
+          aria-expanded={mobileNavOpen}
+          aria-controls="astra-sidebar"
+          onClick={onOpenMobileNav}
+        />
       </span>
 
       <div className="astra-topbar__search">
@@ -62,20 +87,17 @@ export function Topbar({
             <button
               type="button"
               className="vbds-icon-button"
-              aria-label={`Notifications, ${notificationCount} unread`}
+              aria-label={`Recent activity, ${changesLabel} in the last 24 hours`}
               style={{ position: 'relative' }}
             >
               <Bell size={16} />
-              {notificationCount > 0 && <span className="astra-topbar__dot" aria-hidden="true" />}
+              {recentChanges.count > 0 && <span className="astra-topbar__dot" aria-hidden="true" />}
             </button>
           }
         >
-          <MenuLabel>Notifications</MenuLabel>
+          <MenuLabel>Recent activity</MenuLabel>
           <MenuItem onSelect={() => router.push('/settings/audit')}>
-            {notificationCount} recent changes in the audit log
-          </MenuItem>
-          <MenuItem onSelect={() => router.push('/products?status=Development')}>
-            Development products awaiting review
+            {changesLabel} recent {changesNoun} in the audit log
           </MenuItem>
           <MenuSeparator />
           <MenuItem onSelect={() => router.push('/settings/audit')}>View all activity</MenuItem>
@@ -112,9 +134,11 @@ export function Topbar({
             </div>
           </div>
           <MenuSeparator />
-          <MenuItem icon={<UserIcon size={14} />} onSelect={() => router.push('/settings/users')}>
-            Profile & users
-          </MenuItem>
+          {can(user.role, 'user:manage') && (
+            <MenuItem icon={<UserIcon size={14} />} onSelect={() => router.push('/settings/users')}>
+              Profile & users
+            </MenuItem>
+          )}
           <MenuItem icon={<Settings size={14} />} onSelect={() => router.push('/settings')}>
             Settings
           </MenuItem>

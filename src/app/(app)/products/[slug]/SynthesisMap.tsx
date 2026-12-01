@@ -31,7 +31,7 @@ export function SynthesisMapDiagram({ map, productName }: { map: SynthesisMap; p
           viewBox={`0 0 ${width} ${height}`}
           width={width}
           height={height}
-          role="img"
+          role="group"
           aria-labelledby="synthesis-map-title synthesis-map-desc"
         >
           {/* Single-string children only: mixed JSX children put <!-- --> text separators
@@ -107,9 +107,10 @@ export function SynthesisMapDiagram({ map, productName }: { map: SynthesisMap; p
 }
 
 function MapNode({ node, width, height }: { node: PlacedNode; width: number; height: number }) {
+  const title = `${node.label} — ${node.detail}`;
   const body = (
     <>
-      <title>{`${node.label} — ${node.detail}`}</title>
+      <title>{title}</title>
       <rect
         x={node.x}
         y={node.y}
@@ -131,9 +132,20 @@ function MapNode({ node, width, height }: { node: PlacedNode; width: number; hei
     </>
   );
   // Plain <a>: inside <svg> React creates an SVG anchor, which next/link can't render.
+  // aria-label gives each link its name (the SVG text alone reads as nothing useful); the
+  // ring is the visible focus indicator, drawn only for keyboard focus.
   return node.href ? (
-    <a href={node.href} className="astra-map__link">
+    <a href={node.href} className="astra-map__link" aria-label={title}>
       {body}
+      <rect
+        x={node.x - 3}
+        y={node.y - 3}
+        width={width + 6}
+        height={height + 6}
+        rx={11}
+        className="astra-map__focus-ring"
+        aria-hidden="true"
+      />
     </a>
   ) : (
     <g>{body}</g>

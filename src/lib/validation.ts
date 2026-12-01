@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { PRODUCT_STATUSES, ROUTE_INPUT_ROLES, STRUCTURE_SEARCH_MODES } from './types';
+import {
+  COMPANY_SORT_KEYS,
+  PRODUCT_SORT_KEYS,
+  PRODUCT_STATUSES,
+  ROUTE_INPUT_ROLES,
+  STRUCTURE_SEARCH_MODES,
+} from './types';
 import type {
   CompanyQuery,
   EquipmentKey,
@@ -36,6 +42,7 @@ export const casSchema = z
   .string()
   .trim()
   .min(1, 'CAS number is required')
+  .max(20, 'Use the CAS format 000000-00-0')
   .regex(CAS_PATTERN, 'Use the CAS format 000000-00-0')
   .refine(isValidCasChecksum, 'CAS check digit does not validate');
 
@@ -68,23 +75,28 @@ export const productStatusSchema = z.enum(
 
 /* ── Add Product wizard ─────────────────────────────────────────── */
 
+/*  Input limits: names 200, descriptions 4000, formulas 200, URLs 500, ids 64,
+    product codes 60, synonyms 120, arrays 50 items. Synonyms (12) and companies (40)
+    keep their tighter caps. Request-body size is limited in the API layer. */
+const FORMULA_PATTERN = /^[A-Za-z0-9()·.·\s]*$/;
+
 export const productBasicsSchema = z.object({
   name: z
     .string()
     .trim()
     .min(2, 'Product name must be at least 2 characters')
-    .max(180, 'Product name must be 180 characters or fewer'),
+    .max(200, 'Product name must be 200 characters or fewer'),
   casNumber: casSchema,
   smiles: smilesSchema,
   molecularFormula: z
     .string()
     .trim()
-    .max(60)
-    .regex(/^[A-Za-z0-9()·.·\s]*$/, 'Use element symbols and digits only')
+    .max(200, 'Molecular formula must be 200 characters or fewer')
+    .regex(FORMULA_PATTERN, 'Use element symbols and digits only')
     .optional()
     .or(z.literal('')),
   molecularWeight: z
-    .union([z.number(), z.string()])
+    .union([z.number(), z.string().max(40)])
     .optional()
     .transform((v) => {
       if (v === undefined || v === '') return undefined;
@@ -92,16 +104,27 @@ export const productBasicsSchema = z.object({
       return Number.isFinite(n) ? n : undefined;
     })
     .refine((v) => v === undefined || (v > 0 && v < 100_000), 'Enter a molecular weight between 0 and 100000'),
-  applicationId: z.string().min(1, 'Select an application'),
-  categoryId: z.string().min(1, 'Select a category'),
+  applicationId: z.string().trim().min(1, 'Select an application').max(64),
+  categoryId: z.string().trim().min(1, 'Select a category').max(64),
   status: productStatusSchema,
-  description: z.string().trim().max(2000, 'Description must be 2000 characters or fewer').optional().or(z.literal('')),
-  synonyms: z.array(z.string().trim().min(1)).max(12, 'Up to 12 synonyms').optional(),
+  description: z
+    .string()
+    .trim()
+    .max(4000, 'Description must be 4000 characters or fewer')
+    .optional()
+    .or(z.literal('')),
+  synonyms: z
+    .array(z.string().trim().min(1).max(120, 'Each synonym must be 120 characters or fewer'))
+    .max(12, 'Up to 12 synonyms')
+    .optional(),
 });
 
 export const productCompanyLinkSchema = z.object({
-  companyId: z.string().min(1),
-  productCodes: z.array(z.string().trim().min(1)).min(1, 'At least one product code'),
+  companyId: z.string().trim().min(1).max(64),
+  productCodes: z
+    .array(z.string().trim().min(1).max(60, 'Each product code must be 60 characters or fewer'))
+    .min(1, 'At least one product code')
+    .max(50, 'Up to 50 product codes'),
   strength: z.string().trim().max(120).optional().or(z.literal('')),
   presentation: z.string().trim().max(160).optional().or(z.literal('')),
   remarks: z.string().trim().max(400).optional().or(z.literal('')),
@@ -111,7 +134,35 @@ export const productCreateSchema = productBasicsSchema.extend({
   companies: z.array(productCompanyLinkSchema).max(40).optional(),
 });
 
-export const productUpdateSchema = productCreateSchema.partial();
+/*  PATCH clears a field with null (an emptied field sends '' and means the same).
+    An absent key leaves the stored value alone. Companies are not accepted on
+    PATCH: suppliers are changed from the Suppliers tab, so `strict()` refuses the
+    key with a 422 that names it. */
+const clearableText = (text: z.ZodString) =>
+  z.union([text, z.null()]).transform((v) => (v === null || v === '' ? null : v));
+
+const clearableWeight = z
+  .union([z.number(), z.string().trim().max(40), z.null()])
+  .transform((v) => (v === null || v === '' ? null : typeof v === 'number' ? v : Number(v)))
+  .refine(
+    (v) => v === null || (Number.isFinite(v) && v > 0 && v < 100_000),
+    'Enter a molecular weight between 0 and 100000',
+  );
+
+export const productUpdateSchema = productBasicsSchema
+  .partial()
+  .extend({
+    description: clearableText(z.string().trim().max(4000, 'Description must be 4000 characters or fewer')).optional(),
+    molecularFormula: clearableText(
+      z
+        .string()
+        .trim()
+        .max(200, 'Molecular formula must be 200 characters or fewer')
+        .regex(FORMULA_PATTERN, 'Use element symbols and digits only'),
+    ).optional(),
+    molecularWeight: clearableWeight.optional(),
+  })
+  .strict();
 
 export type ProductBasicsValues = z.input<typeof productBasicsSchema>;
 export type ProductCreateValues = z.infer<typeof productCreateSchema>;
@@ -124,12 +175,13 @@ export const routeInputSchema = z
   .object({
     role: z.enum(ROUTE_INPUT_ROLES as [RouteInputRole, ...RouteInputRole[]]),
     /** A catalogue product… */
-    productId: z.string().min(1).optional(),
+    productId: z.string().trim().min(1).max(64).optional(),
     /** …or an external substance. */
     externalName: optionalText(160),
     externalCas: z
       .string()
       .trim()
+      .max(20, 'Use the CAS format 000000-00-0')
       .regex(CAS_PATTERN, 'Use the CAS format 000000-00-0')
       .refine(isValidCasChecksum, 'CAS check digit does not validate')
       .optional()
@@ -162,13 +214,35 @@ export type RouteValues = z.input<typeof routeSchema>;
 
 /* ── Company ────────────────────────────────────────────────────── */
 
-const CURRENT_YEAR = 2026;
+/** The latest year a company can have been established: the current UTC year, read when the process starts. */
+const CURRENT_YEAR = new Date().getUTCFullYear();
+
+/**
+ * A headcount is required on create and optional on PATCH. A blank or null value
+ * is refused, never stored as 0: z.coerce.number() would turn both into 0.
+ */
+const headcount = (label: string, max: number) =>
+  z.preprocess(
+    (v) => (v === '' || v === null ? undefined : v),
+    z.coerce
+      .number({ error: `Enter the ${label}` })
+      .int('Enter a whole number')
+      .min(0, 'Cannot be negative')
+      .max(max, `Enter a number up to ${max}`),
+  );
+
+/** Web addresses only: http or https. javascript: and data: links are refused here, so they never reach an href. */
+const webUrl = z
+  .string()
+  .trim()
+  .max(500, 'Website must be 500 characters or fewer')
+  .pipe(z.url({ protocol: /^https?$/, error: 'Enter a valid URL (http or https)' }));
 
 export const companySchema = z.object({
   name: z.string().trim().min(2, 'Company name is required').max(160),
-  locationId: z.string().min(1, 'Select a location'),
-  chemicalStaff: z.coerce.number().int().min(0, 'Cannot be negative').max(100_000),
-  phdCount: z.coerce.number().int().min(0, 'Cannot be negative').max(10_000),
+  locationId: z.string().trim().min(1, 'Select a location').max(64),
+  chemicalStaff: headcount('chemical staff count', 100_000),
+  phdCount: headcount('PhD count', 10_000),
   established: z.coerce
     .number()
     .int()
@@ -178,8 +252,14 @@ export const companySchema = z.object({
   strength: z.string().trim().max(240).optional().or(z.literal('')),
   presentation: z.string().trim().max(240).optional().or(z.literal('')),
   remarks: z.string().trim().max(1000).optional().or(z.literal('')),
-  website: z.string().trim().url('Enter a valid URL').optional().or(z.literal('')),
-  contactEmail: z.string().trim().email('Enter a valid email').optional().or(z.literal('')),
+  website: webUrl.optional().or(z.literal('')),
+  contactEmail: z
+    .string()
+    .trim()
+    .max(254, 'Email must be 254 characters or fewer')
+    .email('Enter a valid email')
+    .optional()
+    .or(z.literal('')),
 });
 
 export type CompanyValues = z.infer<typeof companySchema>;
@@ -187,23 +267,30 @@ export type CompanyValues = z.infer<typeof companySchema>;
 /* ── Auth ───────────────────────────────────────────────────────── */
 
 export const signInSchema = z.object({
-  email: z.string().trim().email('Enter a valid email address'),
-  password: z.string().min(1, 'Enter your password'),
+  email: z.string().trim().max(254, 'Enter a valid email address').email('Enter a valid email address'),
+  password: z.string().min(1, 'Enter your password').max(256, 'Password must be 256 characters or fewer'),
 });
 
 /* ── Bulk operations ────────────────────────────────────────────── */
 
+const bulkId = z.string().trim().min(1).max(64);
+
+/*  The 500-row cap stays: a selection can span paginated lists, and a 50-item cap
+    would refuse legitimate bulk edits. The products table gates its bulk bar on this number. */
+export const BULK_ID_LIMIT = 500;
+const bulkIdsLimit = `Bulk actions work on up to ${BULK_ID_LIMIT} rows at a time`;
+
 export const bulkIdsSchema = z.object({
-  ids: z.array(z.string().min(1)).min(1, 'Select at least one row').max(500),
+  ids: z.array(bulkId).min(1, 'Select at least one row').max(BULK_ID_LIMIT, bulkIdsLimit),
 });
 
 export const bulkEditSchema = z.object({
-  ids: z.array(z.string().min(1)).min(1).max(500),
+  ids: z.array(bulkId).min(1).max(BULK_ID_LIMIT, bulkIdsLimit),
   patch: z
     .object({
       status: productStatusSchema.optional(),
-      applicationId: z.string().min(1).optional(),
-      categoryId: z.string().min(1).optional(),
+      applicationId: z.string().trim().min(1).max(64).optional(),
+      categoryId: z.string().trim().min(1).max(64).optional(),
     })
     .refine((p) => Object.values(p).some(Boolean), 'Choose at least one field to change'),
 });
@@ -222,16 +309,21 @@ function int(params: URLSearchParams, key: string, fallback?: number): number | 
   return Number.isFinite(n) ? n : fallback;
 }
 
+/**
+ * The `sort` parameter, checked against the list's own keys. "relevance" and an
+ * empty value both mean no sort: the repository then uses its match-score order.
+ * Any other key throws a ZodError on `sort`, which the API maps to a 422.
+ */
+function sortKey<K extends string>(keys: readonly [K, ...K[]], raw: string | null): K | undefined {
+  const value = raw === null || raw === '' || raw === 'relevance' ? undefined : raw;
+  return z.object({ sort: z.enum(keys).optional() }).parse({ sort: value }).sort;
+}
+
 /** Parses a product list/search query string into a typed, bounded query. */
 export function parseProductQuery(params: URLSearchParams): ProductQuery {
   const status = multi(params, 'status')?.filter((s): s is (typeof PRODUCT_STATUSES)[number] =>
     (PRODUCT_STATUSES as string[]).includes(s),
   );
-
-  // "relevance" is the absence of a sort — the repository falls back to
-  // its match-score ordering when no sort key is supplied.
-  const rawSort = params.get('sort');
-  const sort = !rawSort || rawSort === 'relevance' ? undefined : rawSort;
 
   return {
     q: params.get('q')?.slice(0, 200) ?? undefined,
@@ -241,7 +333,7 @@ export function parseProductQuery(params: URLSearchParams): ProductQuery {
     companyId: multi(params, 'company'),
     locationId: multi(params, 'location'),
     equipment: multi(params, 'equipment') as EquipmentKey[] | undefined,
-    sort,
+    sort: sortKey(PRODUCT_SORT_KEYS, params.get('sort')),
     dir: params.get('dir') === 'desc' ? 'desc' : params.get('dir') === 'asc' ? 'asc' : undefined,
     page: int(params, 'page', 1),
     pageSize: Math.min(200, int(params, 'pageSize', 25) ?? 25),
@@ -272,11 +364,12 @@ export function parseStructureQuery(params: URLSearchParams): StructureQuery | n
   const q = params.get('q')?.trim();
   if (!mode || mode === 'text' || !q) return null;
 
+  // An emptied box is "not set": the default applies, not a 422.
   const parsed = structureQuerySchema.parse({
     mode,
     query: q,
-    threshold: params.get('threshold') ?? undefined,
-    limit: params.get('limit') ?? undefined,
+    threshold: params.get('threshold') || undefined,
+    limit: params.get('limit') || undefined,
   });
   const { status, applicationId, categoryId, companyId, locationId, equipment } = parseProductQuery(params);
   return { ...parsed, filters: { status, applicationId, categoryId, companyId, locationId, equipment } };
@@ -289,7 +382,7 @@ export function parseCompanyQuery(params: URLSearchParams): CompanyQuery {
     locationId: multi(params, 'location'),
     equipment: multi(params, 'equipment') as EquipmentKey[] | undefined,
     minStaff: int(params, 'minStaff'),
-    sort: params.get('sort') ?? undefined,
+    sort: sortKey(COMPANY_SORT_KEYS, params.get('sort')),
     dir: params.get('dir') === 'desc' ? 'desc' : params.get('dir') === 'asc' ? 'asc' : undefined,
     page: int(params, 'page', 1),
     pageSize: Math.min(200, int(params, 'pageSize', 25) ?? 25),

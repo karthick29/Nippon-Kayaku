@@ -3,8 +3,8 @@
 import * as RDialog from '@radix-ui/react-dialog';
 import * as RDropdown from '@radix-ui/react-dropdown-menu';
 import * as RTooltip from '@radix-ui/react-tooltip';
-import { X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Check, X } from 'lucide-react';
+import { cloneElement, isValidElement, type ReactNode } from 'react';
 import { cx } from '@/lib/cn';
 import { Button, IconButton } from './actions';
 
@@ -241,25 +241,8 @@ export function MenuCheckboxItem({
       onCheckedChange={onCheckedChange}
       onSelect={(e) => e.preventDefault()}
     >
-      <span
-        aria-hidden="true"
-        style={{
-          width: 14,
-          height: 14,
-          borderRadius: 4,
-          border: '1.5px solid var(--vbds-border-strong)',
-          background: checked ? 'var(--vbds-primary)' : 'transparent',
-          borderColor: checked ? 'var(--vbds-primary)' : 'var(--vbds-border-strong)',
-          display: 'grid',
-          placeItems: 'center',
-          flexShrink: 0,
-        }}
-      >
-        {checked && (
-          <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path d="M1.5 5L4 7.5L8.5 2.5" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        )}
+      <span aria-hidden="true" className={cx('vbds-menu__check', checked && 'vbds-menu__check--checked')}>
+        {checked && <Check size={10} strokeWidth={3.5} />}
       </span>
       {children}
     </RDropdown.CheckboxItem>
@@ -284,6 +267,21 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// Elements that take keyboard focus without help. Anything else needs a tab stop to open its tooltip.
+const NATIVE_FOCUSABLE = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary']);
+
+/**
+ * Truncated cells are only readable through their tooltip, so a plain host element
+ * (a span, say) gets tabIndex 0. Radix then opens the tooltip on focus and links it with
+ * aria-describedby, which lets keyboard and screen reader users reach the full text.
+ */
+function withTabStop(child: ReactNode): ReactNode {
+  if (!isValidElement<{ tabIndex?: number }>(child)) return child;
+  if (typeof child.type !== 'string' || NATIVE_FOCUSABLE.has(child.type)) return child;
+  if (child.props.tabIndex !== undefined) return child;
+  return cloneElement(child, { tabIndex: 0 });
+}
+
 export function Tooltip({
   content,
   children,
@@ -296,7 +294,7 @@ export function Tooltip({
   if (!content) return <>{children}</>;
   return (
     <RTooltip.Root>
-      <RTooltip.Trigger asChild>{children}</RTooltip.Trigger>
+      <RTooltip.Trigger asChild>{withTabStop(children)}</RTooltip.Trigger>
       <RTooltip.Portal>
         <RTooltip.Content className="vbds-tooltip" side={side} sideOffset={6} collisionPadding={8}>
           {content}

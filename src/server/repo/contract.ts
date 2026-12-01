@@ -57,6 +57,17 @@ export interface ProductInput {
   }>;
 }
 
+/**
+ * What an update may change. `null` clears description, molecularFormula or
+ * molecularWeight (decision D7); an absent key leaves the stored value alone.
+ * Names never change the slug: an existing slug stays (decision D8).
+ */
+export type ProductPatch = Omit<Partial<ProductInput>, 'description' | 'molecularFormula' | 'molecularWeight'> & {
+  description?: string | null;
+  molecularFormula?: string | null;
+  molecularWeight?: number | null;
+};
+
 export interface CompanyInput {
   name: string;
   locationId: string;
@@ -70,6 +81,9 @@ export interface CompanyInput {
   website?: string;
   contactEmail?: string;
 }
+
+/** The fields a bulk edit may change. */
+export type BulkProductPatch = Pick<ProductPatch, 'status' | 'applicationId' | 'categoryId'>;
 
 /** What a route write carries. Inputs are replaced wholesale on update. */
 export interface RouteWriteInput {
@@ -91,17 +105,39 @@ export interface Repository {
   listProducts(query: ProductQuery): Promise<Paginated<ProductRow>>;
   getProduct(idOrSlug: string): Promise<ProductRow | null>;
   getProductCompanies(productId: string): Promise<ProductCompanyRow[]>;
+  /**
+   * Throws a field error (→ 422) when the application, category or a supplier
+   * id is unknown or the supplier is listed twice, or when another active
+   * product already holds the CAS number (decisions D9, D10). Slugs are
+   * allocated unique across all rows, including soft-deleted ones (D8).
+   */
   createProduct(input: ProductInput, actor: Actor): Promise<ProductRow>;
-  updateProduct(id: string, input: Partial<ProductInput>, actor: Actor): Promise<ProductRow | null>;
+  /**
+   * Creates several products in one all-or-nothing write. Every row is checked
+   * first with the same rules as createProduct, and CAS numbers must also be
+   * unique within the batch. A failing batch writes nothing and throws one
+   * ZodError with an issue for each failing field; each path starts with the
+   * row index, for example "3.casNumber". Returns the created rows in input order.
+   */
+  createProducts(rows: ProductInput[], actor: Actor): Promise<ProductRow[]>;
+  updateProduct(id: string, input: ProductPatch, actor: Actor): Promise<ProductRow | null>;
+  /**
+   * Applies one patch to every listed product, all or nothing. `changed` counts
+   * the live products whose stored values differ after the write, compared with
+   * before it. Missing or soft-deleted ids are not counted, and neither are rows
+   * that already held the new values.
+   */
+  updateProducts(ids: string[], input: BulkProductPatch, actor: Actor): Promise<{ changed: number }>;
   deleteProducts(ids: string[], actor: Actor): Promise<number>;
-  duplicateProduct(id: string, actor: Actor): Promise<ProductRow | null>;
 
   /* Companies */
   listCompanies(query: CompanyQuery): Promise<Paginated<CompanyRow>>;
   getCompany(idOrSlug: string): Promise<CompanyRow | null>;
   getCompanyEquipment(companyId: string): Promise<CompanyEquipment[]>;
   getCompanyProducts(companyId: string): Promise<ProductRow[]>;
+  /** Throws a field error (→ 422) for an unknown locationId. Slugs are unique across all rows (D8). */
   createCompany(input: CompanyInput, actor: Actor): Promise<CompanyRow>;
+  /** An empty string clears an optional text field. An unknown locationId is a 422 (D10). */
   updateCompany(id: string, input: Partial<CompanyInput>, actor: Actor): Promise<CompanyRow | null>;
   deleteCompanies(ids: string[], actor: Actor): Promise<number>;
 
@@ -128,12 +164,18 @@ export interface Repository {
   deleteRoute(routeId: string, actor: Actor): Promise<boolean>;
 
   /* Analytics */
+  /** Every count excludes soft-deleted products and companies. The trend ends at the newest live product (D12). */
   dashboard(): Promise<DashboardMetrics>;
   equipmentCoverage(): Promise<Array<{ key: EquipmentKey; name: string; companies: number; pct: number }>>;
+  /** Live product and company counts, for the shell. */
+  catalogueCounts(): Promise<{ products: number; companies: number }>;
 
   /* Supporting entities */
   listAuditLogs(limit?: number): Promise<AuditLog[]>;
+  /** One page of the audit trail, newest first. `entityId` limits it to one record. */
+  pageAuditLogs(query: { page: number; pageSize: number; entityId?: string }): Promise<Paginated<AuditLog>>;
   listEntityAuditLogs(entityId: string, limit?: number): Promise<AuditLog[]>;
+  /** Empty when the scope names neither a product nor a company. */
   listDocuments(scope: { productId?: string; companyId?: string }): Promise<DocumentRecord[]>;
   listUsers(): Promise<User[]>;
   getUserByEmail(email: string): Promise<User | null>;

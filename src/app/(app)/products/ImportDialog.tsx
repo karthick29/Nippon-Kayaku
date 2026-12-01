@@ -3,162 +3,139 @@
 import { CheckCircle2, FileSpreadsheet, TriangleAlert, Upload } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { toast } from 'sonner';
-import type { Application, ProductCategory, ProductStatus } from '@/lib/types';
 import { Badge, Button, Dialog } from '@/components/vbds';
 import { parseCsv } from '@/lib/export';
-import { isValidCasChecksum } from '@/lib/validation';
+import { IMPORT_COLUMNS, importTemplateCsv, MAX_IMPORT_ROWS, type ImportRecord } from '@/lib/product-import';
 
 /* ════════════════════════════════════════════════════════════════════
    Bulk import.
 
-   Accepts CSV (including "Save as CSV" from Excel). Every row is
-   validated and previewed before anything is written — an import that
-   silently half-succeeds is worse than one that refuses to start.
+   Accepts CSV (including "Save as CSV" from Excel). The server checks
+   every row first, with the same schema and structure check as a single
+   product, and the preview shows what it found. "Ready" means the server
+   will accept the row. Import is all or nothing: while any row has an
+   issue, nothing is written.
    ════════════════════════════════════════════════════════════════════ */
 
-const TEMPLATE_HEADERS = [
-  'Product Name',
-  'CAS Number',
-  'Molecular Formula',
-  'SMILES',
-  'Application',
-  'Category',
-  'Status',
-  'Description',
-];
+interface RowCheck {
+  issues: string[];
+}
 
-interface ParsedRow {
-  name: string;
-  casNumber: string;
-  molecularFormula?: string;
-  /** Optional; canonicalised and validated by the API on import. */
-  smiles?: string;
-  applicationId?: string;
-  categoryId?: string;
-  status: ProductStatus;
-  description?: string;
-  errors: string[];
+/** The whole file goes in one request. A file whose text passes the body cap is refused with 413. */
+const TOO_LARGE = 'This file is too large to check in one request. Split it into smaller files.';
+
+/**
+ * The first problem a failed request reports. The repository names a row by its index ("3.casNumber"),
+ * so it is shown as the file's row number: the index plus 2, because the header is row 1.
+ */
+function firstProblem(error: { message: string; fields?: Record<string, string> } | undefined, fallback: string): string {
+  const entry = error?.fields ? Object.entries(error.fields)[0] : undefined;
+  if (!entry) return error?.message ?? fallback;
+  const [path, message] = entry;
+  const row = /^(\d+)\./.exec(path);
+  return row ? `Row ${Number(row[1]) + 2}: ${message}` : message;
 }
 
 export function ImportDialog({
   open,
   onOpenChange,
-  applications,
-  categories,
   onImported,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  applications: Application[];
-  categories: ProductCategory[];
   onImported: () => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [rows, setRows] = useState<ParsedRow[] | null>(null);
+  const [records, setRecords] = useState<ImportRecord[] | null>(null);
+  const [checks, setChecks] = useState<RowCheck[] | null>(null);
+  const [checking, setChecking] = useState(false);
   const [importing, setImporting] = useState(false);
 
-  const valid = rows?.filter((r) => r.errors.length === 0) ?? [];
-  const invalid = rows?.filter((r) => r.errors.length > 0) ?? [];
+  const issueCount = checks?.filter((check) => check.issues.length > 0).length ?? 0;
+  const readyCount = checks ? checks.length - issueCount : 0;
 
   function reset() {
-    setRows(null);
+    setRecords(null);
+    setChecks(null);
     if (inputRef.current) inputRef.current.value = '';
   }
 
-  async function handleFile(file: File) {
-    const text = await file.text();
-    const records = parseCsv(text);
+  async function checkRecords(rows: ImportRecord[]) {
+    setChecking(true);
+    try {
+      const response = await fetch('/api/products/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records: rows, commit: false }),
+      });
+      const body = (await response.json()) as { data?: { rows: RowCheck[] }; error?: { message: string } };
+      if (!response.ok || !body.data) {
+        throw new Error(response.status === 413 ? TOO_LARGE : (body.error?.message ?? 'Could not check the file'));
+      }
+      setChecks(body.data.rows);
+    } catch (error) {
+      reset();
+      toast.error(error instanceof Error ? error.message : 'Could not check the file');
+    } finally {
+      setChecking(false);
+    }
+  }
 
-    if (records.length === 0) {
+  async function handleFile(file: File) {
+    const rows = parseCsv(await file.text());
+
+    if (rows.length === 0) {
       toast.error('That file has no data rows.');
       return;
     }
-
-    const parsed: ParsedRow[] = records.map((record) => {
-      const errors: string[] = [];
-
-      const name = (record['Product Name'] ?? record['name'] ?? '').trim();
-      if (name.length < 2) errors.push('Product name is required');
-
-      const casNumber = (record['CAS Number'] ?? record['cas'] ?? '').trim();
-      if (!casNumber) errors.push('CAS number is required');
-      else if (!isValidCasChecksum(casNumber)) errors.push(`"${casNumber}" is not a valid CAS number`);
-
-      const applicationName = (record['Application'] ?? '').trim().toLowerCase();
-      const application = applications.find((a) => a.name.toLowerCase() === applicationName);
-      if (!application) errors.push(`Unknown application "${record['Application'] ?? ''}"`);
-
-      const categoryName = (record['Category'] ?? '').trim().toLowerCase();
-      const category = categories.find((c) => c.name.toLowerCase() === categoryName);
-      if (!category) errors.push(`Unknown category "${record['Category'] ?? ''}"`);
-
-      const rawStatus = (record['Status'] ?? 'Development').trim();
-      const status = (['Commercial', 'Development', 'Pilot', 'Discontinued'] as ProductStatus[]).find(
-        (s) => s.toLowerCase() === rawStatus.toLowerCase(),
+    if (rows.length > MAX_IMPORT_ROWS) {
+      toast.error(
+        `Import up to ${MAX_IMPORT_ROWS} rows at a time, so the whole file is checked before anything is written. This file has ${rows.length}; split it into smaller files.`,
       );
-      if (!status) errors.push(`Unknown status "${rawStatus}"`);
+      return;
+    }
 
-      return {
-        name,
-        casNumber,
-        molecularFormula: (record['Molecular Formula'] ?? '').trim() || undefined,
-        smiles: (record['SMILES'] ?? record['smiles'] ?? '').trim() || undefined,
-        applicationId: application?.id,
-        categoryId: category?.id,
-        status: status ?? 'Development',
-        description: (record['Description'] ?? '').trim() || undefined,
-        errors,
-      };
-    });
-
-    setRows(parsed);
+    setRecords(rows);
+    setChecks(null);
+    await checkRecords(rows);
   }
 
   async function runImport() {
-    if (valid.length === 0) return;
+    if (!records) return;
     setImporting(true);
+    try {
+      const response = await fetch('/api/products/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ records, commit: true }),
+      });
+      const body = (await response.json()) as {
+        data?: { created: number };
+        error?: { message: string; rows?: RowCheck[]; fields?: Record<string, string> };
+      };
 
-    let created = 0;
-    const failures: string[] = [];
-
-    for (const row of valid) {
-      try {
-        const response = await fetch('/api/products', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            name: row.name,
-            casNumber: row.casNumber,
-            molecularFormula: row.molecularFormula,
-            smiles: row.smiles,
-            applicationId: row.applicationId,
-            categoryId: row.categoryId,
-            status: row.status,
-            description: row.description,
-          }),
-        });
-        if (response.ok) created += 1;
-        else failures.push(row.name);
-      } catch {
-        failures.push(row.name);
+      if (response.ok) {
+        const count = body.data?.created ?? 0;
+        toast.success(`Imported ${count} ${count === 1 ? 'product' : 'products'}`);
+        reset();
+        onOpenChange(false);
+        onImported();
+        return;
       }
+
+      if (body.error?.rows) setChecks(body.error.rows);
+      // A 500 can mean some rows were saved before the failure, so refresh the list either way.
+      if (response.status === 500) onImported();
+      toast.error(response.status === 413 ? TOO_LARGE : firstProblem(body.error, 'The import did not run'));
+    } catch {
+      toast.error('Something went wrong. Please try again.');
+    } finally {
+      setImporting(false);
     }
-
-    setImporting(false);
-
-    if (created > 0) toast.success(`Imported ${created} ${created === 1 ? 'product' : 'products'}`);
-    if (failures.length > 0) toast.error(`${failures.length} rows failed: ${failures.slice(0, 3).join(', ')}`);
-
-    reset();
-    onOpenChange(false);
-    onImported();
   }
 
   function downloadTemplate() {
-    const example = [
-      'Sodium borohydride,16940-66-2,NaBH4,API Intermediate,Reagent,Commercial,Selective reducing agent',
-    ];
-    const blob = new Blob([`${TEMPLATE_HEADERS.join(',')}\n${example.join('\n')}`], { type: 'text/csv' });
+    const blob = new Blob([importTemplateCsv()], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -166,6 +143,8 @@ export function ImportDialog({
     a.click();
     URL.revokeObjectURL(url);
   }
+
+  const canImport = checks !== null && issueCount === 0 && !checking && !importing;
 
   return (
     <Dialog
@@ -177,18 +156,16 @@ export function ImportDialog({
       size="lg"
       icon={<Upload size={18} />}
       title="Import products"
-      description="Upload a CSV. Every row is validated against the master data and CAS checksum before anything is written."
+      description="Upload a CSV. Every row is checked before anything is written, including its structure and CAS number. If any row fails, nothing is imported."
       hideActions
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--vbds-space-16)' }}>
-        {!rows ? (
+        {!records ? (
           <>
             <label className="astra-dropzone">
               <FileSpreadsheet size={26} style={{ color: 'var(--vbds-text-tertiary)' }} aria-hidden="true" />
               <span className="astra-dropzone__title">Choose a CSV file</span>
-              <span className="astra-dropzone__hint">
-                Columns: {TEMPLATE_HEADERS.join(' · ')}
-              </span>
+              <span className="astra-dropzone__hint">Columns: {IMPORT_COLUMNS.join(' · ')}</span>
               <input
                 ref={inputRef}
                 type="file"
@@ -213,13 +190,19 @@ export function ImportDialog({
         ) : (
           <>
             <div style={{ display: 'flex', gap: 'var(--vbds-space-8)', alignItems: 'center' }}>
-              <Badge tone="success" dot>
-                {valid.length} ready
-              </Badge>
-              {invalid.length > 0 && (
-                <Badge tone="danger" dot>
-                  {invalid.length} with errors
-                </Badge>
+              {checking || !checks ? (
+                <Badge dot>Checking {records.length} {records.length === 1 ? 'row' : 'rows'}…</Badge>
+              ) : (
+                <>
+                  <Badge tone="success" dot>
+                    {readyCount} ready
+                  </Badge>
+                  {issueCount > 0 && (
+                    <Badge tone="danger" dot>
+                      {issueCount} with errors
+                    </Badge>
+                  )}
+                </>
               )}
             </div>
 
@@ -235,33 +218,48 @@ export function ImportDialog({
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row, index) => (
-                    <tr key={index}>
-                      <td>
-                        {row.errors.length === 0 ? (
-                          <CheckCircle2 size={14} style={{ color: 'var(--vbds-success)' }} aria-label="Valid" />
-                        ) : (
-                          <TriangleAlert size={14} style={{ color: 'var(--vbds-danger)' }} aria-label="Invalid" />
-                        )}
-                      </td>
-                      <td title={row.name}>{row.name || '—'}</td>
-                      <td className="astra-table__mono">{row.casNumber || '—'}</td>
-                      <td>{row.status}</td>
-                      <td style={{ color: 'var(--vbds-danger)' }} title={row.errors.join('; ')}>
-                        {row.errors.join('; ') || '—'}
-                      </td>
-                    </tr>
-                  ))}
+                  {records.map((record, index) => {
+                    const name = (record['Product Name'] ?? record['name'] ?? '').trim();
+                    const cas = (record['CAS Number'] ?? record['cas'] ?? '').trim();
+                    const status = (record['Status'] ?? '').trim() || 'Development';
+                    const issues = checks?.[index]?.issues ?? [];
+                    return (
+                      <tr key={index}>
+                        <td>
+                          {checks && issues.length === 0 && (
+                            <CheckCircle2 size={14} style={{ color: 'var(--vbds-success)' }} aria-label="Ready" />
+                          )}
+                          {checks && issues.length > 0 && (
+                            <TriangleAlert size={14} style={{ color: 'var(--vbds-danger)' }} aria-label="Not ready" />
+                          )}
+                        </td>
+                        <td title={name}>{name || '—'}</td>
+                        <td className="astra-table__mono">{cas || '—'}</td>
+                        <td>{status}</td>
+                        <td style={{ color: 'var(--vbds-danger)' }} title={issues.join('; ')}>
+                          {issues.join('; ') || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
+            {issueCount > 0 && (
+              <p style={{ color: 'var(--vbds-text-secondary)', fontSize: 'var(--vbds-caption-size)' }}>
+                Nothing is imported until every row is ready. Fix the rows marked above in the file, then choose it again.
+              </p>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 'var(--vbds-space-8)' }}>
-              <Button variant="ghost" onClick={reset}>
+              <Button variant="ghost" onClick={reset} disabled={checking || importing}>
                 Choose another file
               </Button>
-              <Button onClick={() => void runImport()} loading={importing} disabled={valid.length === 0}>
-                Import {valid.length} {valid.length === 1 ? 'product' : 'products'}
+              <Button onClick={() => void runImport()} loading={importing} disabled={!canImport}>
+                {issueCount > 0
+                  ? `Fix ${issueCount} ${issueCount === 1 ? 'row' : 'rows'} to import`
+                  : `Import ${readyCount} ${readyCount === 1 ? 'product' : 'products'}`}
               </Button>
             </div>
           </>

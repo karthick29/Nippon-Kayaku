@@ -23,3 +23,6 @@ coverage/
 # Generated Prisma client
 /prisma/generated/
 output/
+
+# Intermediate HTML from npm run docs:pdf
+docs/.pdf-src/

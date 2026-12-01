@@ -1,5 +1,5 @@
 import type { Product, ProductStatus } from '@/lib/types';
-import { slugify } from '@/lib/slug';
+import { slugify, uniqueSlug } from '@/lib/slug';
 
 /* ════════════════════════════════════════════════════════════════════
    Product seed data — 50 chemicals.
@@ -13,7 +13,9 @@ import { slugify } from '@/lib/slug';
 
 /** Anchor for the seeded corpus — must match SEED_NOW in dataset.ts. */
 const REFERENCE_YEAR = 2026;
-const REFERENCE_MONTH = 5; // June (0-indexed), one month before SEED_NOW
+const REFERENCE_MONTH = 6; // July (0-indexed): the month of SEED_NOW
+/** SEED_NOW (2026-07-01T00:00Z) is the first instant of that month. No seeded timestamp may fall after it. */
+const SEED_CEILING = Date.UTC(REFERENCE_YEAR, REFERENCE_MONTH, 1);
 
 interface ProductSeed {
   name: string;
@@ -688,22 +690,28 @@ export function buildProducts(
   applicationName: (id: string) => string,
   categoryName: (id: string) => string,
 ): Product[] {
+  const slugs = new Set<string>();
+
   return SEEDS.map((seed, index) => {
     const id = `prd-${String(index + 1).padStart(3, '0')}`;
 
-    // Deterministic dates spread across the 24 months ending at
-    // SEED_REFERENCE_MONTH, so the rolling-12-month trend chart on the
-    // dashboard has real shape rather than a flat zero line.
+    // Deterministic dates spread across the 24 months ending in SEED_NOW's
+    // month, so the rolling-12-month trend chart on the dashboard has real
+    // shape rather than a flat zero line. Anything after SEED_NOW is pulled back to it.
     const monthsAgo = 23 - (index % 24);
     const created = new Date(
-      Date.UTC(REFERENCE_YEAR, REFERENCE_MONTH - monthsAgo, ((index * 11) % 27) + 1, 10, 15),
+      Math.min(Date.UTC(REFERENCE_YEAR, REFERENCE_MONTH - monthsAgo, ((index * 11) % 27) + 1, 10, 15), SEED_CEILING),
     );
-    const updated = new Date(created.getTime() + ((index % 7) + 1) * 86_400_000 * 14);
+    const updated = new Date(Math.min(created.getTime() + ((index % 7) + 1) * 86_400_000 * 14, SEED_CEILING));
+
+    // Slugs are unique across the corpus, as the repository enforces them.
+    const slug = uniqueSlug(slugify(seed.name, 'product'), (s) => slugs.has(s));
+    slugs.add(slug);
 
     return {
       id,
       name: seed.name,
-      slug: slugify(seed.name),
+      slug,
       casNumber: seed.cas,
       smiles: seed.smiles,
       inchiKey: seed.inchiKey,

@@ -11,7 +11,6 @@ import { buildDataset, type Dataset } from '@/data/dataset';
    ════════════════════════════════════════════════════════════════════ */
 
 declare global {
-  // eslint-disable-next-line no-var
   var __astraStore: Dataset | undefined;
 }
 

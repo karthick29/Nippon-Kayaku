@@ -79,7 +79,7 @@
 
 .vbds-button--danger {
   background: var(--vbds-danger);
-  color: #fff;
+  color: var(--vbds-on-danger);
 }
 .vbds-button--danger:hover:not(:disabled) {
   filter: brightness(0.92);
@@ -87,7 +87,7 @@
 
 .vbds-button--success {
   background: var(--vbds-success);
-  color: #fff;
+  color: var(--vbds-on-success);
 }
 .vbds-button--success:hover:not(:disabled) {
   filter: brightness(0.92);
@@ -192,3 +192,5 @@
   width: var(--vbds-control-height);
   height: var(--vbds-control-height);
 }
+
+/* Reduced motion for .vbds-button__spinner is in the global override at the end of feedback.css. */

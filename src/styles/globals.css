@@ -164,6 +164,16 @@ a {
   outline-offset: 2px;
 }
 
+/* Forced colours (Windows High Contrast) strip box-shadow, which is how VBDS draws
+   its focus rings, and the components set outline: none. Restore a real outline.
+   !important is needed because the component rules are more specific. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
 ::selection {
   background: color-mix(in srgb, var(--vbds-primary) 22%, transparent);
 }
@@ -182,7 +192,7 @@ a {
 }
 ::-webkit-scrollbar-thumb {
   background: var(--vbds-border-strong);
-  border-radius: 999px;
+  border-radius: var(--vbds-radius-full);
   border: 3px solid transparent;
   background-clip: content-box;
 }

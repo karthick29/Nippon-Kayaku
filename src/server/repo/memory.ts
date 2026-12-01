@@ -5,7 +5,6 @@ import type {
   CompanyEquipment,
   CompanyQuery,
   CompanyRow,
-  CountBucket,
   DashboardMetrics,
   DocumentRecord,
   EquipmentKey,
@@ -24,48 +23,60 @@ import type {
   User,
   WhereUsedEntry,
 } from '@/lib/types';
-import { routeEdges, traceConsumers } from '@/lib/synthesis';
+import { routeEdges, traceConsumers, type RouteEdge } from '@/lib/synthesis';
 import { assertRouteWritable, routeChanges } from '@/server/synthesis';
 import { runStructureSearch } from '@/server/chem/structure-search';
 import { bestMatch, scoreCas, scoreMatch } from '@/lib/search-core';
-import { slugify } from '@/lib/slug';
+import { slugify, uniqueSlug } from '@/lib/slug';
 import {
   APPLICATIONS,
   APPLICATION_BY_ID,
-  CATEGORIES,
   CATEGORY_BY_ID,
   EQUIPMENT_MASTER,
   LOCATIONS,
   LOCATION_BY_ID,
 } from '@/data/masters';
-import { SEED_NOW } from '@/data/dataset';
 import { getStore } from './store';
-import type { Actor, CompanyInput, ProductInput, Repository, RouteWriteInput } from './contract';
+import type {
+  Actor,
+  BulkProductPatch,
+  CompanyInput,
+  ProductInput,
+  ProductPatch,
+  Repository,
+  RouteWriteInput,
+} from './contract';
+import { bySlug, compareValues, finishCompanyList, finishProductList, pageCountFor, pageWindow } from './lists';
+import { buildDashboard, buildEquipmentCoverage, recentProductIds } from './metrics';
+import {
+  assertCasAvailable,
+  assertCompanyRefs,
+  assertProductRefs,
+  casIssues,
+  linkProductCodes,
+  noteChange,
+  productRefIssues,
+  ruleIssue,
+  sameValue,
+  storedProductValues,
+  throwIssues,
+  type CasLookup,
+  type FieldChanges,
+  type LocationLookup,
+  type ProductRefLookup,
+  type RuleIssues,
+} from './rules';
 
 /* ════════════════════════════════════════════════════════════════════
    In-memory repository adapter.
 
    Implements the full Repository contract against the process-local
-   store. Sorting, filtering, pagination, soft delete and audit trailing
-   all behave exactly as the Prisma adapter does, so the UI cannot tell
-   them apart.
+   store. Filtering here; ordering, ranking and paging in ./lists; the
+   dashboard in ./metrics; write rules in ./rules. The PostgreSQL adapter
+   uses the same shared modules, so the UI cannot tell them apart.
    ════════════════════════════════════════════════════════════════════ */
 
 const ALL_EQUIPMENT_KEYS = EQUIPMENT_MASTER.map((e) => e.key);
-
-function paginate<T>(rows: T[], page = 1, pageSize = 25): Paginated<T> {
-  const total = rows.length;
-  const size = Math.max(1, Math.min(200, pageSize));
-  const pageCount = Math.max(1, Math.ceil(total / size));
-  const current = Math.min(Math.max(1, page), pageCount);
-  const start = (current - 1) * size;
-  return { rows: rows.slice(start, start + size), total, page: current, pageSize: size, pageCount };
-}
-
-function compare(a: unknown, b: unknown): number {
-  if (typeof a === 'number' && typeof b === 'number') return a - b;
-  return String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true, sensitivity: 'base' });
-}
 
 function nowIso(): string {
   return new Date().toISOString();
@@ -79,9 +90,10 @@ function live<T extends { deletedAt?: string | null }>(rows: T[]): T[] {
 
 function toProductRow(product: Product): ProductRow {
   const store = getStore();
-  const companyIds = store.links.filter((l) => l.productId === product.id).map((l) => l.companyId);
+  const companyIds = new Set(store.links.filter((l) => l.productId === product.id).map((l) => l.companyId));
   const companies = live(store.companies)
-    .filter((c) => companyIds.includes(c.id))
+    .filter((c) => companyIds.has(c.id))
+    .sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b))
     .map((c) => ({ id: c.id, name: c.name, slug: c.slug, locationName: c.locationName }));
 
   return { ...product, companyCount: companies.length, companies };
@@ -89,8 +101,9 @@ function toProductRow(product: Product): ProductRow {
 
 function toCompanyRow(company: Company): CompanyRow {
   const store = getStore();
+  const liveProductIds = new Set(live(store.products).map((p) => p.id));
   const productCount = new Set(
-    store.links.filter((l) => l.companyId === company.id).map((l) => l.productId),
+    store.links.filter((l) => l.companyId === company.id && liveProductIds.has(l.productId)).map((l) => l.productId),
   ).size;
   const equipmentCount = store.equipment.filter((e) => e.companyId === company.id && e.available).length;
   return { ...company, productCount, equipmentCount };
@@ -145,7 +158,7 @@ function toRouteInputs(routeId: string, inputs: RouteWriteInput['inputs']): Rout
 }
 
 const byPreferenceThenName = (a: SynthesisRoute, b: SynthesisRoute) =>
-  Number(b.isPreferred) - Number(a.isPreferred) || a.name.localeCompare(b.name);
+  Number(b.isPreferred) - Number(a.isPreferred) || compareValues(a.name, b.name);
 
 function activeProductName(id: string): string | undefined {
   return getStore().products.find((p) => p.id === id && !p.deletedAt)?.name;
@@ -155,68 +168,182 @@ function anyProductName(id: string): string | undefined {
   return getStore().products.find((p) => p.id === id)?.name;
 }
 
+/**
+ * Routes as graph edges. Soft-deleted routes, outputs and inputs are left out
+ * (decision D11), and so is `excludeRouteId` (the route being edited).
+ */
+function liveEdges(excludeRouteId?: string): RouteEdge[] {
+  const store = getStore();
+  const liveProductIds = new Set(live(store.products).map((p) => p.id));
+  return routeEdges(
+    live(store.routes)
+      .filter((r) => r.id !== excludeRouteId && liveProductIds.has(r.productId))
+      .map((r) => ({ ...r, inputs: r.inputs.filter((i) => !i.productId || liveProductIds.has(i.productId)) })),
+  );
+}
+
+/* ── Write-rule lookups over the store ──────────────────────────── */
+
+const productRefs: ProductRefLookup = {
+  hasApplication: async (id) => APPLICATION_BY_ID.has(id),
+  hasCategory: async (id) => CATEGORY_BY_ID.has(id),
+  hasLiveCompany: async (id) => live(getStore().companies).some((c) => c.id === id),
+};
+
+const locationRefs: LocationLookup = {
+  hasLocation: async (id) => LOCATION_BY_ID.has(id),
+};
+
+const casRefs: CasLookup = {
+  activeHolder: async (casNumber, exceptId) =>
+    live(getStore().products).find((p) => p.casNumber === casNumber && p.id !== exceptId)?.name ?? null,
+};
+
+/**
+ * Applies a patch to a stored product and returns the field diff. An empty
+ * value clears a clearable field; an absent key leaves it alone.
+ */
+function applyProductPatch(product: Product, patch: ProductPatch): FieldChanges {
+  const changes: FieldChanges = {};
+  const assign = (key: keyof Product, next: unknown, clearable: boolean) => {
+    if (next === undefined || (next === null && !clearable)) return;
+    const value = clearable && (next === null || next === '') ? undefined : next;
+    if (sameValue(product[key], value)) return;
+    noteChange(changes, key, product[key], value);
+    (product as unknown as Record<string, unknown>)[key] = value;
+  };
+
+  assign('name', patch.name, false);
+  assign('casNumber', patch.casNumber, false);
+  assign('smiles', patch.smiles, true);
+  assign('inchiKey', patch.inchiKey, true);
+  assign('molecularFormula', patch.molecularFormula, true);
+  assign('molecularWeight', patch.molecularWeight, true);
+  assign('description', patch.description, true);
+  assign('status', patch.status, false);
+  assign('synonyms', patch.synonyms, false);
+
+  if (patch.applicationId !== undefined) {
+    assign('applicationId', patch.applicationId, false);
+    product.applicationName = APPLICATION_BY_ID.get(patch.applicationId)?.name ?? product.applicationName;
+  }
+  if (patch.categoryId !== undefined) {
+    assign('categoryId', patch.categoryId, false);
+    product.categoryName = CATEGORY_BY_ID.get(patch.categoryId)?.name ?? product.categoryName;
+  }
+  return changes;
+}
+
+/** Live products that pass the list facets, before ordering and paging. */
+function productRows(query: ProductQuery): ProductRow[] {
+  const store = getStore();
+  let rows = live(store.products).map(toProductRow);
+
+  if (query.status?.length) rows = rows.filter((r) => query.status!.includes(r.status));
+  if (query.applicationId?.length) rows = rows.filter((r) => query.applicationId!.includes(r.applicationId));
+  if (query.categoryId?.length) rows = rows.filter((r) => query.categoryId!.includes(r.categoryId));
+
+  if (query.companyId?.length) {
+    rows = rows.filter((r) => r.companies.some((c) => query.companyId!.includes(c.id)));
+  }
+
+  if (query.locationId?.length) {
+    const locationNames = new Set(
+      query.locationId.map((id) => LOCATION_BY_ID.get(id)?.name).filter(Boolean) as string[],
+    );
+    rows = rows.filter((r) => r.companies.some((c) => locationNames.has(c.locationName)));
+  }
+
+  if (query.equipment?.length) {
+    const capable = companyIdsWithEquipment(query.equipment);
+    rows = rows.filter((r) => r.companies.some((c) => capable.has(c.id)));
+  }
+
+  return rows;
+}
+
+/** Live companies that pass the list facets, before ordering and paging. */
+function companyRows(query: CompanyQuery): CompanyRow[] {
+  const store = getStore();
+  let rows = live(store.companies).map(toCompanyRow);
+
+  if (query.locationId?.length) rows = rows.filter((r) => query.locationId!.includes(r.locationId));
+  if (query.minStaff) rows = rows.filter((r) => r.chemicalStaff >= query.minStaff!);
+  if (query.equipment?.length) {
+    const capable = companyIdsWithEquipment(query.equipment);
+    rows = rows.filter((r) => capable.has(r.id));
+  }
+
+  return rows;
+}
+
+/**
+ * Writes one product whose checks have passed, with the slug those checks
+ * allocated. Shared by createProduct and createProducts.
+ */
+async function insertProduct(input: ProductInput, actor: Actor, slug: string): Promise<ProductRow> {
+  const store = getStore();
+  const id = `prd-${String(store.products.length + 1).padStart(3, '0')}-${Date.now().toString(36)}`;
+  const timestamp = nowIso();
+
+  const product: Product = {
+    id,
+    name: input.name,
+    slug,
+    casNumber: input.casNumber,
+    smiles: input.smiles || undefined,
+    inchiKey: input.inchiKey || undefined,
+    molecularFormula: input.molecularFormula || undefined,
+    molecularWeight: input.molecularWeight ?? undefined,
+    applicationId: input.applicationId,
+    applicationName: APPLICATION_BY_ID.get(input.applicationId)?.name ?? '',
+    categoryId: input.categoryId,
+    categoryName: CATEGORY_BY_ID.get(input.categoryId)?.name ?? '',
+    status: input.status,
+    description: input.description || undefined,
+    synonyms: input.synonyms ?? [],
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    deletedAt: null,
+  };
+
+  store.products.unshift(product);
+
+  (input.companies ?? []).forEach((c, i) => {
+    store.links.push({
+      id: `lnk-${id}-${i}`,
+      productId: id,
+      companyId: c.companyId,
+      productCodes: linkProductCodes(c.productCodes, i),
+      strength: c.strength || undefined,
+      presentation: c.presentation || undefined,
+      remarks: c.remarks || undefined,
+      capital: store.companies.find((co) => co.id === c.companyId)?.capital,
+      status: input.status,
+      createdAt: timestamp,
+    });
+  });
+
+  await memoryRepo.recordAudit({
+    action: 'CREATE',
+    entity: 'product',
+    entityId: id,
+    entityLabel: product.name,
+    actorId: actor.id,
+    actorName: actor.name,
+    summary: `${actor.name} added product ${product.name}`,
+  });
+
+  return toProductRow(product);
+}
+
 /* ── Repository ─────────────────────────────────────────────────── */
 
 export const memoryRepo: Repository = {
   /* ── Products ─────────────────────────────────────────────────── */
 
   async listProducts(query: ProductQuery): Promise<Paginated<ProductRow>> {
-    const store = getStore();
-    let rows = live(store.products).map(toProductRow);
-
-    if (query.status?.length) rows = rows.filter((r) => query.status!.includes(r.status));
-    if (query.applicationId?.length) rows = rows.filter((r) => query.applicationId!.includes(r.applicationId));
-    if (query.categoryId?.length) rows = rows.filter((r) => query.categoryId!.includes(r.categoryId));
-
-    if (query.companyId?.length) {
-      rows = rows.filter((r) => r.companies.some((c) => query.companyId!.includes(c.id)));
-    }
-
-    if (query.locationId?.length) {
-      const locationNames = new Set(
-        query.locationId.map((id) => LOCATION_BY_ID.get(id)?.name).filter(Boolean) as string[],
-      );
-      rows = rows.filter((r) => r.companies.some((c) => locationNames.has(c.locationName)));
-    }
-
-    if (query.equipment?.length) {
-      const capable = companyIdsWithEquipment(query.equipment);
-      rows = rows.filter((r) => r.companies.some((c) => capable.has(c.id)));
-    }
-
-    if (query.q?.trim()) {
-      const q = query.q.trim();
-      const scored = rows
-        .map((r) => {
-          const m = bestMatch(q, [
-            { name: 'name', value: r.name, weight: 1 },
-            { name: 'casNumber', value: r.casNumber, weight: 1, cas: true },
-            { name: 'synonyms', value: r.synonyms.join(' '), weight: 0.8 },
-            { name: 'molecularFormula', value: r.molecularFormula, weight: 0.7 },
-            { name: 'applicationName', value: r.applicationName, weight: 0.6 },
-            { name: 'categoryName', value: r.categoryName, weight: 0.5 },
-            { name: 'companies', value: r.companies.map((c) => c.name).join(' '), weight: 0.55 },
-            { name: 'description', value: r.description, weight: 0.25 },
-          ]);
-          return { row: r, score: m.score };
-        })
-        .filter((s) => s.score > 0)
-        .sort((a, b) => b.score - a.score);
-
-      rows = scored.map((s) => s.row);
-      // Relevance order wins unless an explicit sort was requested.
-      if (!query.sort) return paginate(rows, query.page, query.pageSize);
-    }
-
-    const sortKey = query.sort ?? 'name';
-    const dir = query.dir === 'desc' ? -1 : 1;
-    rows = [...rows].sort((a, b) => {
-      const av = (a as unknown as Record<string, unknown>)[sortKey];
-      const bv = (b as unknown as Record<string, unknown>)[sortKey];
-      return compare(av, bv) * dir;
-    });
-
-    return paginate(rows, query.page, query.pageSize);
+    return finishProductList(productRows(query), query);
   },
 
   async getProduct(idOrSlug: string): Promise<ProductRow | null> {
@@ -252,98 +379,57 @@ export const memoryRepo: Repository = {
       });
     }
 
-    return rows.sort((a, b) => a.company.name.localeCompare(b.company.name));
+    return rows.sort((a, b) => compareValues(a.company.name, b.company.name) || bySlug(a.company, b.company));
   },
 
   async createProduct(input: ProductInput, actor: Actor): Promise<ProductRow> {
     const store = getStore();
-    const id = `prd-${String(store.products.length + 1).padStart(3, '0')}-${Date.now().toString(36)}`;
-    const timestamp = nowIso();
-
-    const product: Product = {
-      id,
-      name: input.name,
-      slug: slugify(input.name),
-      casNumber: input.casNumber,
-      smiles: input.smiles || undefined,
-      inchiKey: input.inchiKey || undefined,
-      molecularFormula: input.molecularFormula,
-      molecularWeight: input.molecularWeight,
-      applicationId: input.applicationId,
-      applicationName: APPLICATION_BY_ID.get(input.applicationId)?.name ?? 'Unknown',
-      categoryId: input.categoryId,
-      categoryName: CATEGORY_BY_ID.get(input.categoryId)?.name ?? 'Unknown',
-      status: input.status,
-      description: input.description,
-      synonyms: input.synonyms ?? [],
-      createdAt: timestamp,
-      updatedAt: timestamp,
-      deletedAt: null,
-    };
-
-    store.products.unshift(product);
-
-    (input.companies ?? []).forEach((c, i) => {
-      store.links.push({
-        id: `lnk-${id}-${i}`,
-        productId: id,
-        companyId: c.companyId,
-        productCodes: c.productCodes.length ? c.productCodes : [`PR-${String(900 + i).padStart(3, '0')}`],
-        strength: c.strength,
-        presentation: c.presentation,
-        remarks: c.remarks,
-        capital: store.companies.find((co) => co.id === c.companyId)?.capital,
-        status: input.status,
-        createdAt: timestamp,
-      });
-    });
-
-    await memoryRepo.recordAudit({
-      action: 'CREATE',
-      entity: 'product',
-      entityId: id,
-      entityLabel: product.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} added product ${product.name}`,
-    });
-
-    return toProductRow(product);
+    throwIssues([...(await productRefIssues(productRefs, input)), ...(await casIssues(casRefs, input.casNumber))]);
+    const slug = uniqueSlug(slugify(input.name, 'product'), (s) => store.products.some((p) => p.slug === s));
+    return insertProduct(input, actor, slug);
   },
 
-  async updateProduct(id: string, input: Partial<ProductInput>, actor: Actor): Promise<ProductRow | null> {
+  async createProducts(rows: ProductInput[], actor: Actor): Promise<ProductRow[]> {
+    const store = getStore();
+    // Every row is checked before the first write. A failing batch writes nothing and throws one
+    // ZodError with an issue per failing field; each issue path starts with the row index.
+    const issues: RuleIssues = [];
+    const holderInBatch = new Map<string, string>();
+    const plannedSlugs = new Set<string>();
+    const slugs: string[] = [];
+    for (const [index, input] of rows.entries()) {
+      issues.push(...(await productRefIssues(productRefs, input, [index])));
+      issues.push(...(await casIssues(casRefs, input.casNumber, undefined, [index])));
+      const earlier = holderInBatch.get(input.casNumber);
+      if (earlier !== undefined) {
+        issues.push(ruleIssue([index, 'casNumber'], `CAS number ${input.casNumber} is also used by ${earlier} in this batch`));
+      } else {
+        holderInBatch.set(input.casNumber, input.name);
+      }
+      const slug = uniqueSlug(
+        slugify(input.name, 'product'),
+        (s) => store.products.some((p) => p.slug === s) || plannedSlugs.has(s),
+      );
+      plannedSlugs.add(slug);
+      slugs.push(slug);
+    }
+    throwIssues(issues);
+
+    const created: ProductRow[] = [];
+    for (const [index, input] of rows.entries()) {
+      created.push(await insertProduct(input, actor, slugs[index]!));
+    }
+    return created;
+  },
+
+  async updateProduct(id: string, input: ProductPatch, actor: Actor): Promise<ProductRow | null> {
     const store = getStore();
     const product = store.products.find((p) => p.id === id && !p.deletedAt);
     if (!product) return null;
+    await assertProductRefs(productRefs, input);
+    await assertCasAvailable(casRefs, input.casNumber, id);
 
-    const changes: AuditLog['changes'] = {};
-    const assign = <K extends keyof Product>(key: K, value: Product[K] | undefined) => {
-      if (value === undefined || product[key] === value) return;
-      changes[key as string] = { from: product[key], to: value };
-      product[key] = value;
-    };
-
-    assign('name', input.name);
-    if (input.name) product.slug = slugify(input.name);
-    assign('casNumber', input.casNumber);
-    // '' clears the structure — assign() only skips undefined.
-    assign('smiles', input.smiles);
-    assign('inchiKey', input.inchiKey);
-    assign('molecularFormula', input.molecularFormula);
-    assign('molecularWeight', input.molecularWeight);
-    assign('status', input.status);
-    assign('description', input.description);
-    if (input.synonyms) product.synonyms = input.synonyms;
-
-    if (input.applicationId) {
-      assign('applicationId', input.applicationId);
-      product.applicationName = APPLICATION_BY_ID.get(input.applicationId)?.name ?? product.applicationName;
-    }
-    if (input.categoryId) {
-      assign('categoryId', input.categoryId);
-      product.categoryName = CATEGORY_BY_ID.get(input.categoryId)?.name ?? product.categoryName;
-    }
-
+    const changes = applyProductPatch(product, input);
     product.updatedAt = nowIso();
 
     await memoryRepo.recordAudit({
@@ -358,6 +444,42 @@ export const memoryRepo: Repository = {
     });
 
     return toProductRow(product);
+  },
+
+  async updateProducts(ids: string[], input: BulkProductPatch, actor: Actor): Promise<{ changed: number }> {
+    const store = getStore();
+    await assertProductRefs(productRefs, { applicationId: input.applicationId, categoryId: input.categoryId });
+
+    const targets = [...new Set(ids)]
+      .map((id) => store.products.find((p) => p.id === id && !p.deletedAt))
+      .filter((p): p is Product => Boolean(p));
+
+    // Every check has passed. Each target's stored values are compared before and after the
+    // patch, and only rows whose values changed are written and counted.
+    const before = targets.map((product) => JSON.stringify(storedProductValues(product)));
+    const diffs = targets.map((product) => applyProductPatch(product, input));
+
+    const writes: Array<{ product: Product; changes: FieldChanges }> = [];
+    targets.forEach((product, i) => {
+      if (JSON.stringify(storedProductValues(product)) === before[i]) return;
+      product.updatedAt = nowIso();
+      writes.push({ product, changes: diffs[i]! });
+    });
+
+    for (const { product, changes } of writes) {
+      await memoryRepo.recordAudit({
+        action: 'UPDATE',
+        entity: 'product',
+        entityId: product.id,
+        entityLabel: product.name,
+        actorId: actor.id,
+        actorName: actor.name,
+        summary: `${actor.name} updated product ${product.name}`,
+        changes: Object.keys(changes).length ? changes : undefined,
+      });
+    }
+
+    return { changed: writes.length };
   },
 
   async deleteProducts(ids: string[], actor: Actor): Promise<number> {
@@ -384,79 +506,10 @@ export const memoryRepo: Repository = {
     return count;
   },
 
-  async duplicateProduct(id: string, actor: Actor): Promise<ProductRow | null> {
-    const store = getStore();
-    const source = store.products.find((p) => p.id === id && !p.deletedAt);
-    if (!source) return null;
-
-    const links = store.links.filter((l) => l.productId === id);
-
-    return memoryRepo.createProduct(
-      {
-        name: `${source.name} (copy)`,
-        casNumber: source.casNumber,
-        smiles: source.smiles,
-        inchiKey: source.inchiKey,
-        molecularFormula: source.molecularFormula,
-        molecularWeight: source.molecularWeight,
-        applicationId: source.applicationId,
-        categoryId: source.categoryId,
-        status: 'Development',
-        description: source.description,
-        synonyms: source.synonyms,
-        companies: links.map((l) => ({
-          companyId: l.companyId,
-          productCodes: l.productCodes,
-          strength: l.strength,
-          presentation: l.presentation,
-          remarks: l.remarks,
-        })),
-      },
-      actor,
-    );
-  },
-
   /* ── Companies ────────────────────────────────────────────────── */
 
   async listCompanies(query: CompanyQuery): Promise<Paginated<CompanyRow>> {
-    const store = getStore();
-    let rows = live(store.companies).map(toCompanyRow);
-
-    if (query.locationId?.length) rows = rows.filter((r) => query.locationId!.includes(r.locationId));
-    if (query.minStaff) rows = rows.filter((r) => r.chemicalStaff >= query.minStaff!);
-    if (query.equipment?.length) {
-      const capable = companyIdsWithEquipment(query.equipment);
-      rows = rows.filter((r) => capable.has(r.id));
-    }
-
-    if (query.q?.trim()) {
-      const q = query.q.trim();
-      rows = rows
-        .map((r) => ({
-          row: r,
-          score: bestMatch(q, [
-            { name: 'name', value: r.name, weight: 1 },
-            { name: 'locationName', value: r.locationName, weight: 0.7 },
-            { name: 'strength', value: r.strength, weight: 0.6 },
-            { name: 'remarks', value: r.remarks, weight: 0.3 },
-          ]).score,
-        }))
-        .filter((s) => s.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map((s) => s.row);
-
-      if (!query.sort) return paginate(rows, query.page, query.pageSize);
-    }
-
-    const sortKey = query.sort ?? 'name';
-    const dir = query.dir === 'desc' ? -1 : 1;
-    rows = [...rows].sort((a, b) => {
-      const av = (a as unknown as Record<string, unknown>)[sortKey];
-      const bv = (b as unknown as Record<string, unknown>)[sortKey];
-      return compare(av, bv) * dir;
-    });
-
-    return paginate(rows, query.page, query.pageSize);
+    return finishCompanyList(companyRows(query), query);
   },
 
   async getCompany(idOrSlug: string): Promise<CompanyRow | null> {
@@ -479,29 +532,31 @@ export const memoryRepo: Repository = {
     return live(store.products)
       .filter((p) => productIds.has(p.id))
       .map(toProductRow)
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b));
   },
 
   async createCompany(input: CompanyInput, actor: Actor): Promise<CompanyRow> {
     const store = getStore();
+    await assertCompanyRefs(locationRefs, input);
+
     const id = `cmp-${String(store.companies.length + 1).padStart(3, '0')}-${Date.now().toString(36)}`;
     const timestamp = nowIso();
 
     const company: Company = {
       id,
       name: input.name,
-      slug: slugify(input.name),
+      slug: uniqueSlug(slugify(input.name, 'company'), (s) => store.companies.some((c) => c.slug === s)),
       locationId: input.locationId,
-      locationName: LOCATION_BY_ID.get(input.locationId)?.name ?? 'Unknown',
+      locationName: LOCATION_BY_ID.get(input.locationId)?.name ?? '',
       chemicalStaff: input.chemicalStaff,
       phdCount: input.phdCount,
       established: input.established,
-      capital: input.capital,
-      strength: input.strength,
-      presentation: input.presentation,
-      remarks: input.remarks,
-      website: input.website,
-      contactEmail: input.contactEmail,
+      capital: input.capital || undefined,
+      strength: input.strength || undefined,
+      presentation: input.presentation || undefined,
+      remarks: input.remarks || undefined,
+      website: input.website || undefined,
+      contactEmail: input.contactEmail || undefined,
       createdAt: timestamp,
       updatedAt: timestamp,
       deletedAt: null,
@@ -537,10 +592,31 @@ export const memoryRepo: Repository = {
     const store = getStore();
     const company = store.companies.find((c) => c.id === id && !c.deletedAt);
     if (!company) return null;
+    await assertCompanyRefs(locationRefs, input);
 
-    Object.assign(company, input);
-    if (input.name) company.slug = slugify(input.name);
-    if (input.locationId) company.locationName = LOCATION_BY_ID.get(input.locationId)?.name ?? company.locationName;
+    const changes: FieldChanges = {};
+    const assign = (key: keyof Company, next: unknown, clearable: boolean) => {
+      if (next === undefined || (next === null && !clearable)) return;
+      const value = clearable && (next === null || next === '') ? undefined : next;
+      if (sameValue(company[key], value)) return;
+      noteChange(changes, key, company[key], value);
+      (company as unknown as Record<string, unknown>)[key] = value;
+    };
+
+    assign('name', input.name, false);
+    assign('locationId', input.locationId, false);
+    if (input.locationId !== undefined) {
+      company.locationName = LOCATION_BY_ID.get(input.locationId)?.name ?? company.locationName;
+    }
+    assign('chemicalStaff', input.chemicalStaff, false);
+    assign('phdCount', input.phdCount, false);
+    assign('established', input.established, false);
+    assign('capital', input.capital, true);
+    assign('strength', input.strength, true);
+    assign('presentation', input.presentation, true);
+    assign('remarks', input.remarks, true);
+    assign('website', input.website, true);
+    assign('contactEmail', input.contactEmail, true);
     company.updatedAt = nowIso();
 
     await memoryRepo.recordAudit({
@@ -551,6 +627,7 @@ export const memoryRepo: Repository = {
       actorId: actor.id,
       actorName: actor.name,
       summary: `${actor.name} updated company ${company.name}`,
+      changes: Object.keys(changes).length ? changes : undefined,
     });
 
     return toCompanyRow(company);
@@ -592,7 +669,7 @@ export const memoryRepo: Repository = {
   async getWhereUsed(productId: string, opts): Promise<WhereUsedEntry[]> {
     const store = getStore();
     const byId = new Map(store.products.map((p) => [p.id, p]));
-    return traceConsumers(productId, routeEdges(live(store.routes)), opts?.maxDepth ?? 6).flatMap((consumer) => {
+    return traceConsumers(productId, liveEdges(), opts?.maxDepth ?? 6).flatMap((consumer) => {
       const product = byId.get(consumer.productId);
       if (!product || product.deletedAt) return [];
       return [
@@ -616,7 +693,7 @@ export const memoryRepo: Repository = {
     const product = store.products.find((p) => p.id === productId && !p.deletedAt);
     if (!product) return null;
 
-    assertRouteWritable({ outputId: productId, input, edges: routeEdges(live(store.routes)), activeProductName });
+    assertRouteWritable({ outputId: productId, input, edges: liveEdges(), activeProductName });
 
     const id = `rte-${String(store.routes.length + 1).padStart(3, '0')}-${Date.now().toString(36)}`;
     const timestamp = nowIso();
@@ -657,7 +734,7 @@ export const memoryRepo: Repository = {
     assertRouteWritable({
       outputId: route.productId,
       input,
-      edges: routeEdges(live(store.routes).filter((r) => r.id !== routeId)),
+      edges: liveEdges(routeId),
       activeProductName,
     });
 
@@ -710,8 +787,11 @@ export const memoryRepo: Repository = {
   /* ── Structure search ─────────────────────────────────────────── */
 
   async structureSearch(query: StructureQuery): Promise<StructureSearchResult> {
-    // Shared engine; candidates (and facet filtering) come from listProducts.
-    return runStructureSearch(query, (q) => memoryRepo.listProducts(q));
+    // The engine pages through listProducts; every candidate comes back in one page here.
+    return runStructureSearch(query, async (filters) => {
+      const rows = productRows(filters).sort(bySlug);
+      return { rows, total: rows.length, page: 1, pageSize: Math.max(1, rows.length), pageCount: 1 };
+    });
   },
 
   /* ── Unified search ───────────────────────────────────────────── */
@@ -726,7 +806,7 @@ export const memoryRepo: Repository = {
     const hits: SearchHit[] = [];
 
     if (types.includes('product')) {
-      for (const p of live(store.products)) {
+      for (const p of live(store.products).sort(bySlug)) {
         const m = bestMatch(query, [
           { name: 'Product name', value: p.name, weight: 1 },
           { name: 'CAS number', value: p.casNumber, weight: 1, cas: true },
@@ -751,7 +831,7 @@ export const memoryRepo: Repository = {
     }
 
     if (types.includes('company')) {
-      for (const c of live(store.companies)) {
+      for (const c of live(store.companies).sort(bySlug)) {
         const m = bestMatch(query, [
           { name: 'Company name', value: c.name, weight: 1 },
           { name: 'Location', value: c.locationName, weight: 0.7 },
@@ -820,115 +900,49 @@ export const memoryRepo: Repository = {
     const store = getStore();
     const products = live(store.products);
     const companies = live(store.companies);
+    const byId = new Map(products.map((p) => [p.id, p]));
+    const recentProducts = recentProductIds(products).flatMap((id) => {
+      const product = byId.get(id);
+      return product ? [toProductRow(product)] : [];
+    });
 
-    const countBy = <T>(items: T[], key: (t: T) => string | undefined): Map<string, number> => {
-      const map = new Map<string, number>();
-      for (const item of items) {
-        const k = key(item);
-        if (!k) continue;
-        map.set(k, (map.get(k) ?? 0) + 1);
-      }
-      return map;
-    };
-
-    const byApplicationMap = countBy(products, (p) => p.applicationId);
-    const byApplication: CountBucket[] = APPLICATIONS.map((a) => ({
-      key: a.id,
-      label: a.name,
-      value: byApplicationMap.get(a.id) ?? 0,
-      colorKey: a.colorKey,
-    }))
-      .filter((b) => b.value > 0)
-      .sort((a, b) => b.value - a.value);
-
-    const byStatusMap = countBy(products, (p) => p.status);
-    const byStatus: CountBucket[] = ['Commercial', 'Development', 'Pilot', 'Discontinued']
-      .map((s) => ({ key: s, label: s, value: byStatusMap.get(s) ?? 0 }))
-      .filter((b) => b.value > 0);
-
-    const byCityMap = countBy(companies, (c) => c.locationId);
-    const byCity: CountBucket[] = LOCATIONS.map((l) => ({
-      key: l.id,
-      label: l.name,
-      value: byCityMap.get(l.id) ?? 0,
-    }))
-      .filter((b) => b.value > 0)
-      .sort((a, b) => b.value - a.value);
-
-    const byCategoryMap = countBy(products, (p) => p.categoryId);
-    const byCategory: CountBucket[] = CATEGORIES.map((c) => ({
-      key: c.id,
-      label: c.name,
-      value: byCategoryMap.get(c.id) ?? 0,
-    })).filter((b) => b.value > 0);
-
-    const linksByCompany = countBy(store.links, (l) => l.companyId);
-    const topCompanies: CountBucket[] = companies
-      .map((c) => ({ key: c.id, label: c.name, value: linksByCompany.get(c.id) ?? 0 }))
-      .sort((a, b) => b.value - a.value)
-      .slice(0, 8);
-
-    const equipmentAvailability: CountBucket[] = EQUIPMENT_MASTER.map((eq) => ({
-      key: eq.key,
-      label: eq.name,
-      value: store.equipment.filter((e) => e.equipmentKey === eq.key && e.available).length,
-    })).sort((a, b) => b.value - a.value);
-
-    // 12-month rolling additions, anchored to the seed reference date.
-    const monthlyAdditions: Array<{ month: string; products: number; companies: number }> = [];
-    for (let i = 11; i >= 0; i -= 1) {
-      const d = new Date(Date.UTC(SEED_NOW.getUTCFullYear(), SEED_NOW.getUTCMonth() - i, 1));
-      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      monthlyAdditions.push({
-        month: d.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' }),
-        products: products.filter((p) => p.createdAt.startsWith(key)).length,
-        companies: companies.filter((c) => c.createdAt.startsWith(key)).length,
-      });
-    }
-
-    const thirtyDaysAgo = new Date(SEED_NOW.getTime() - 30 * 86_400_000).toISOString();
-
-    const recentProducts = [...products]
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 6)
-      .map(toProductRow);
-
-    return {
-      totalProducts: products.length,
-      commercialProducts: byStatusMap.get('Commercial') ?? 0,
-      developmentProducts: byStatusMap.get('Development') ?? 0,
-      pilotProducts: byStatusMap.get('Pilot') ?? 0,
-      totalCompanies: companies.length,
-      totalLocations: byCity.length,
-      totalApplications: byApplication.length,
-      totalLinks: store.links.length,
-      avgCompaniesPerProduct: products.length ? Number((store.links.length / products.length).toFixed(1)) : 0,
-      productsAddedLast30d: products.filter((p) => p.createdAt >= thirtyDaysAgo).length,
-      byApplication,
-      byStatus,
-      byCity,
-      byCategory,
-      topCompanies,
-      equipmentAvailability,
-      monthlyAdditions,
+    return buildDashboard({
+      products,
+      companies,
+      links: store.links,
+      equipment: store.equipment,
       recentProducts,
-      recentActivity: store.auditLogs.slice(0, 8),
-    };
+      auditLogs: store.auditLogs,
+    });
   },
 
   async equipmentCoverage() {
     const store = getStore();
-    const total = live(store.companies).length || 1;
-    return EQUIPMENT_MASTER.map((eq) => {
-      const companies = store.equipment.filter((e) => e.equipmentKey === eq.key && e.available).length;
-      return { key: eq.key, name: eq.name, companies, pct: Math.round((companies / total) * 100) };
-    }).sort((a, b) => b.companies - a.companies);
+    return buildEquipmentCoverage(live(store.companies), store.equipment);
+  },
+
+  async catalogueCounts() {
+    const store = getStore();
+    return { products: live(store.products).length, companies: live(store.companies).length };
   },
 
   /* ── Supporting entities ──────────────────────────────────────── */
 
   async listAuditLogs(limit = 50): Promise<AuditLog[]> {
     return getStore().auditLogs.slice(0, limit);
+  },
+
+  async pageAuditLogs({ page, pageSize, entityId }): Promise<Paginated<AuditLog>> {
+    // The store keeps the audit trail newest first, and a filter keeps that order.
+    const logs = getStore().auditLogs.filter((l) => !entityId || l.entityId === entityId);
+    const bounds = pageWindow(page, pageSize);
+    return {
+      rows: logs.slice(bounds.skip, bounds.skip + bounds.pageSize),
+      total: logs.length,
+      page: bounds.page,
+      pageSize: bounds.pageSize,
+      pageCount: pageCountFor(logs.length, bounds.pageSize),
+    };
   },
 
   async listEntityAuditLogs(entityId: string, limit = 25): Promise<AuditLog[]> {
@@ -938,16 +952,15 @@ export const memoryRepo: Repository = {
   },
 
   async listDocuments(scope): Promise<DocumentRecord[]> {
+    if (!scope.productId && !scope.companyId) return [];
     const store = getStore();
     return store.documents
-      .filter((d) =>
-        scope.productId ? d.productId === scope.productId : scope.companyId ? d.companyId === scope.companyId : false,
-      )
+      .filter((d) => (scope.productId ? d.productId === scope.productId : d.companyId === scope.companyId))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   },
 
   async listUsers(): Promise<User[]> {
-    return [...getStore().users].sort((a, b) => a.name.localeCompare(b.name));
+    return [...getStore().users].sort((a, b) => compareValues(a.name, b.name));
   },
 
   async getUserByEmail(email: string): Promise<User | null> {
@@ -967,11 +980,11 @@ export const memoryRepo: Repository = {
   },
 
   async allCompanies(): Promise<Company[]> {
-    return live(getStore().companies);
+    return live(getStore().companies).sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b));
   },
 
   async allProducts(): Promise<Product[]> {
-    return live(getStore().products);
+    return live(getStore().products).sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b));
   },
 };
 

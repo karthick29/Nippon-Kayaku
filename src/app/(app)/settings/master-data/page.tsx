@@ -1,8 +1,11 @@
 import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
 import { Badge, Card, CardHeader, LinkTabs } from '@/components/vbds';
 import { APPLICATIONS, CATEGORIES, EQUIPMENT_MASTER, LOCATIONS } from '@/data/masters';
 import { PRODUCT_STATUSES } from '@/lib/types';
 import { statusTone } from '@/lib/status';
+import { auth } from '@/server/auth';
+import { can } from '@/server/rbac';
 import { repo } from '@/server/repo';
 
 export const metadata: Metadata = { title: 'Master Data · Settings' };
@@ -19,6 +22,10 @@ const TABS = [
 type SearchParams = Promise<{ tab?: string }>;
 
 export default async function MasterDataPage({ searchParams }: { searchParams: SearchParams }) {
+  // Master data is administration: only settings:manage (ADMIN) may open it.
+  const session = await auth();
+  if (!can(session?.user.role, 'settings:manage')) redirect('/settings');
+
   const { tab } = await searchParams;
   const active = TABS.some((t) => t.value === tab) ? tab! : 'applications';
 

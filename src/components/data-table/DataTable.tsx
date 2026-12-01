@@ -24,7 +24,7 @@ import {
   FileSpreadsheet,
   FileText,
 } from 'lucide-react';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Button,
   Checkbox,
@@ -53,7 +53,7 @@ import { cx } from '@/lib/cn';
        The Products page requests the full filtered set, so sorting is
        instant and never re-fetches.
      · Column sizing uses the TanStack column-sizing model with a live
-       drag handle; widths persist for the session via `storageKey`.
+       drag handle. Sizes are not saved between visits.
      · Exports run over the *filtered, visible, ordered* rows, not the
        raw data — what you see is what you get.
    ════════════════════════════════════════════════════════════════════ */
@@ -77,10 +77,15 @@ export interface DataTableProps<T> {
   emptyTitle?: string;
   emptyDescription?: string;
   emptyAction?: ReactNode;
-  /** Persists column visibility and sizing under this key. */
-  storageKey?: string;
+  /** Names each row in its selection checkbox, for example "Select Benzyl chloroformate". */
+  getRowLabel?: (row: T) => string;
   /** Sticks the first data column while scrolling horizontally. */
   stickyFirstColumn?: boolean;
+  /**
+   * Id of the column that stays fixed while scrolling horizontally. Overrides stickyFirstColumn
+   * when both are set. Without it, stickyFirstColumn pins the first data column.
+   */
+  stickyColumnId?: string;
   className?: string;
 }
 
@@ -101,6 +106,8 @@ export function DataTable<T>({
   emptyDescription = 'Adjust your filters or search terms and try again.',
   emptyAction,
   stickyFirstColumn,
+  stickyColumnId,
+  getRowLabel,
   className,
 }: DataTableProps<T>) {
   const [globalFilter, setGlobalFilter] = useState('');
@@ -129,13 +136,13 @@ export function DataTable<T>({
         <Checkbox
           checked={row.getIsSelected()}
           onCheckedChange={(v) => row.toggleSelected(v)}
-          ariaLabel="Select row"
+          ariaLabel={getRowLabel ? `Select ${getRowLabel(row.original)}` : 'Select row'}
         />
       ),
     };
 
     return [selectColumn, ...columns];
-  }, [columns, enableSelection]);
+  }, [columns, enableSelection, getRowLabel]);
 
   const table = useReactTable({
     data,
@@ -155,7 +162,26 @@ export function DataTable<T>({
     initialState: { pagination: { pageSize: initialPageSize } },
   });
 
-  const selectedIds = Object.keys(rowSelection).filter((id) => rowSelection[id]);
+  // A selection only covers rows that are still in `data`: a row deleted, or hidden
+  // by a toolbar filter, leaves the selection and cannot come back selected later.
+  useEffect(() => {
+    const present = new Set(data.map((row) => getRowId(row)));
+    setRowSelection((current) => {
+      const stale = Object.keys(current).filter((id) => current[id] && !present.has(id));
+      if (stale.length === 0) return current;
+      const next = { ...current };
+      for (const id of stale) delete next[id];
+      return next;
+    });
+  }, [data, getRowId]);
+
+  // Bulk actions act on selected rows that the search box and filters still show.
+  const selectedIds = table.getFilteredSelectedRowModel().rows.map((row) => row.id);
+
+  // The one column that stays fixed while the table scrolls sideways: the named one, or else the first data column.
+  const pinnedColumnId =
+    stickyColumnId ??
+    (stickyFirstColumn ? table.getVisibleLeafColumns().find((c) => c.id !== '__select__')?.id : undefined);
   const filteredRows = table.getFilteredRowModel().rows.map((r) => r.original);
   const total = table.getFilteredRowModel().rows.length;
   const pageIndex = table.getState().pagination.pageIndex;
@@ -266,16 +292,16 @@ export function DataTable<T>({
             <thead>
               {table.getHeaderGroups().map((headerGroup) => (
                 <tr key={headerGroup.id}>
-                  {headerGroup.headers.map((header, index) => {
+                  {headerGroup.headers.map((header) => {
                     const sortDir = header.column.getIsSorted();
                     const canSort = header.column.getCanSort();
-                    const sticky = stickyFirstColumn && index === (enableSelection ? 1 : 0);
+                    const sticky = pinnedColumnId !== undefined && header.column.id === pinnedColumnId;
 
                     return (
                       <th
                         key={header.id}
                         colSpan={header.colSpan}
-                        style={{ width: header.getSize(), position: 'relative' }}
+                        style={{ width: header.getSize(), position: sticky ? undefined : 'relative' }}
                         className={cx(sticky && 'astra-table__sticky-col')}
                         aria-sort={
                           sortDir === 'asc' ? 'ascending' : sortDir === 'desc' ? 'descending' : undefined
@@ -311,7 +337,8 @@ export function DataTable<T>({
                         {header.column.getCanResize() && (
                           <button
                             type="button"
-                            aria-label={`Resize ${header.id} column`}
+                            tabIndex={-1}
+                            aria-hidden="true"
                             onMouseDown={header.getResizeHandler()}
                             onTouchStart={header.getResizeHandler()}
                             className={cx(
@@ -330,8 +357,8 @@ export function DataTable<T>({
             <tbody>
               {table.getRowModel().rows.map((row) => (
                 <tr key={row.id} data-selected={row.getIsSelected() || undefined}>
-                  {row.getVisibleCells().map((cellItem, index) => {
-                    const sticky = stickyFirstColumn && index === (enableSelection ? 1 : 0);
+                  {row.getVisibleCells().map((cellItem) => {
+                    const sticky = pinnedColumnId !== undefined && cellItem.column.id === pinnedColumnId;
                     return (
                       <td
                         key={cellItem.id}

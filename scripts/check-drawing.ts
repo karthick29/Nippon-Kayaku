@@ -15,7 +15,14 @@
 
 import assert from 'node:assert/strict';
 import { buildProducts } from '../src/data/products';
-import { hasSmartsSyntax, inspectDrawing, joinPhrases } from '../src/lib/drawing';
+import {
+  fileHoldsReaction,
+  hasSmartsSyntax,
+  inspectDrawing,
+  joinPhrases,
+  molfileRecordCount,
+  startReadAs,
+} from '../src/lib/drawing';
 
 type Atom = Record<string, unknown>;
 type Bond = Record<string, unknown>;
@@ -35,7 +42,10 @@ function ket(molecules: Array<{ atoms: Atom[]; bonds?: Bond[] }>, extraNodes: Ar
 const single = (a: number, b: number): Bond => ({ type: 1, atoms: [a, b] });
 const failures: string[] = [];
 
+let ran = 0;
+
 function check(name: string, fn: () => void): void {
+  ran += 1;
   try {
     fn();
   } catch (cause) {
@@ -135,6 +145,7 @@ check('joinPhrases', () => {
 const SMARTS = [
   '[#6]~[#6]', '[#6,#7;A]-C-O', '[*,H]-[#6]-[#6]', '[#6]-[#6;13]', '[*:1]-[#6]-[#6]', '[#6]1:[#6]:[#6]:[#6]:[#6]:[#6]:1',
   '*~C', '[#6;x4]', '[!C]-[#6]', '[#6]-,=[#6]', 'C-,=C', 'C!@C', '[C,N]CO', '[$(C=O)]N', '[C;R]', '[N&H2]', 'c1ccccc1~*',
+  'C~C',
 ];
 const SMILES = [
   'CCO', 'C1=CC=CC=C1', 'c1ccccc1O', 'C#N', 'CC#CC', '[Na+].[Cl-]', 'C[C@H](N)C(=O)O', 'C/C=C/C', 'F/C=C\\F', '[13CH3]C', 'C[2H]',
@@ -147,7 +158,55 @@ for (const smiles of SMILES) check(`SMILES ${smiles || '(empty)'}`, () => assert
 const seeded = buildProducts(() => '', () => '').filter((p) => p.smiles);
 for (const p of seeded) check(`seed ${p.name}`, () => assert.equal(hasSmartsSyntax(p.smiles!), false, `${p.smiles} read as SMARTS`));
 
-const total = cases.length + 5 + SMARTS.length + SMILES.length + seeded.length;
+/* ── Files, drawings with non-molecule content, and the start text ── */
+
+const MOL_RECORD = '\n  check\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n';
+
+check('image node is not a molecule', () => {
+  const report = inspectDrawing(ket([{ atoms: [{ label: 'C' }] }], [{ type: 'image', data: { format: 'png' } }]));
+  assert.deepEqual(report.nonMolecule, ['an image']);
+  assert.equal(report.atomCount, 1);
+});
+check('shape node is not a molecule', () => {
+  assert.deepEqual(inspectDrawing(ket([{ atoms: [{ label: 'C' }] }], [{ type: 'simpleObject', data: { mode: 'ellipse' } }])).nonMolecule, ['a shape']);
+});
+check('text label is not a molecule', () => {
+  assert.deepEqual(inspectDrawing(ket([{ atoms: [{ label: 'C' }] }], [{ type: 'text', data: {} }])).nonMolecule, ['a text label']);
+});
+check('a plain molecule has no non-molecule content', () => {
+  assert.deepEqual(inspectDrawing(ket([{ atoms: [{ label: 'C' }] }])).nonMolecule, []);
+});
+
+const REACTION_FILES: Array<[string, string, boolean]> = [
+  ['MDL reaction file', '$RXN V2000\n\n      RDKit\n\n  2  1  0\n$MOL\n', true],
+  ['reaction SMILES line', 'CC(=O)O.OCC>>CC(=O)OCC\n', true],
+  ['reaction SMILES with agent', 'CCO.CC(=O)O>CCN(CC)CC>CC(=O)OCC', true],
+  ['CDXML scheme', '<?xml version="1.0"?><CDXML><page><scheme><step/></scheme></page></CDXML>', true],
+  ['CDXML without a reaction', '<?xml version="1.0"?><CDXML><page><fragment/></page></CDXML>', false],
+  ['KET with an arrow', ket([{ atoms: [{ label: 'C' }] }], [{ type: 'arrow', data: { mode: 'open-angle', pos: [] } }]), true],
+  ['KET molecule', ket([{ atoms: [{ label: 'C' }] }]), false],
+  ['molfile with > in its title', 'A>B>C\n' + MOL_RECORD, false],
+  ['single SMILES', 'CCO\n', false],
+  ['two-sided SMILES', 'C>C\n', false],
+  ['empty text', '   ', false],
+];
+for (const [name, text, expected] of REACTION_FILES) {
+  check(`fileHoldsReaction: ${name}`, () => assert.equal(fileHoldsReaction(text), expected));
+}
+
+check('molfileRecordCount: one record', () => assert.equal(molfileRecordCount(MOL_RECORD), 1));
+check('molfileRecordCount: two records in an SDF', () => assert.equal(molfileRecordCount(MOL_RECORD + '$$$$\n' + MOL_RECORD), 2));
+check('molfileRecordCount: a truncated molfile is one record', () => assert.equal(molfileRecordCount('\n  x\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n'), 1));
+check('molfileRecordCount: SMILES and KET are one record', () => {
+  assert.equal(molfileRecordCount('CCO\nCCN\n'), 1);
+  assert.equal(molfileRecordCount(ket([{ atoms: [{ label: 'C' }] }])), 1);
+});
+
+check('startReadAs: a SMARTS pattern is read as SMARTS when a query is wanted', () => assert.equal(startReadAs('[#6]~[#6;a]', true), 'smarts'));
+check('startReadAs: the same pattern in exact mode is read as SMILES', () => assert.equal(startReadAs('[#6]~[#6;a]', false), 'smiles'));
+check('startReadAs: a molecule stays SMILES in query mode', () => assert.equal(startReadAs('c1ccccc1O', true), 'smiles'));
+
+const total = ran;
 if (failures.length > 0) {
   console.error(`✗ ${failures.length} of ${total} drawing checks failed:\n`);
   for (const failure of failures) console.error(`  ${failure}`);

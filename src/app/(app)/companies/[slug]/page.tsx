@@ -2,9 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import {
-  Activity,
   Beaker,
-  Building2,
   CalendarDays,
   ChartNoAxesColumn,
   Check,
@@ -40,6 +38,7 @@ import { formatDate, formatNumber, orDash } from '@/lib/format';
 import { statusTone } from '@/lib/status';
 import { repo } from '@/server/repo';
 import type { CompanyEquipment, EquipmentMaster, ProductRow } from '@/lib/types';
+import { PRODUCT_NAME } from '@/lib/brand';
 
 export const dynamic = 'force-dynamic';
 
@@ -86,7 +85,7 @@ export default async function CompanyProfilePage({
       <PageHeader
         title=""
         crumbs={[
-          { label: 'nipponkayaku', href: '/dashboard' },
+          { label: PRODUCT_NAME, href: '/dashboard' },
           { label: 'Companies', href: '/companies' },
           { label: company.name },
         ]}
@@ -179,6 +178,8 @@ function OverviewTab({
   products: ProductRow[];
 }) {
   const available = equipment.filter((e) => e.available);
+  // The page is rendered per request (force-dynamic), so the year is read now, not fixed in code.
+  const currentYear = new Date().getUTCFullYear();
 
   return (
     <Stack gap={16}>
@@ -201,7 +202,7 @@ function OverviewTab({
           value={company.established}
           icon={<CalendarDays size={16} />}
           tone="secondary"
-          caption={`${2026 - company.established} years operating`}
+          caption={`${currentYear - company.established} years operating`}
         />
         <StatCard
           label="Equipment"

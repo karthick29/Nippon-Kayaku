@@ -20,10 +20,13 @@ export async function loadSynthesisMap(
 
   let frontier = [focus.id];
   for (let depth = 1; depth < MAP_DEPTH && frontier.length; depth += 1) {
+    // A removed input is never drawn, so its route is never fetched.
     const discovered = [
       ...new Set(
         frontier.flatMap((id) =>
-          (routeByProduct.get(id)?.inputs ?? []).flatMap((input) => (input.product ? [input.product.id] : [])),
+          (routeByProduct.get(id)?.inputs ?? []).flatMap((input) =>
+            input.product && !input.product.deleted ? [input.product.id] : [],
+          ),
         ),
       ),
     ].filter((id) => !routeByProduct.has(id));

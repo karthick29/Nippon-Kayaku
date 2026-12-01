@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import type { Role } from '@/lib/types';
 import { Button, Dialog, IconButton, Menu, MenuItem, MenuSeparator } from '@/components/vbds';
 import { can } from '@/server/rbac';
+import { DuplicateProductDialog } from '../DuplicateProductDialog';
 
 export function ProductActions({
   productId,
@@ -21,6 +22,7 @@ export function ProductActions({
 }) {
   const router = useRouter();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [duplicateOpen, setDuplicateOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   async function remove() {
@@ -42,19 +44,6 @@ export function ProductActions({
     }
   }
 
-  async function duplicate() {
-    try {
-      const response = await fetch(`/api/products/${productId}/duplicate`, { method: 'POST' });
-      const body = (await response.json()) as { data?: { slug: string }; error?: { message: string } };
-      if (!response.ok) throw new Error(body.error?.message ?? 'Could not duplicate');
-      toast.success('Product duplicated');
-      router.push(`/products/${body.data!.slug}`);
-      router.refresh();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Something went wrong');
-    }
-  }
-
   return (
     <>
       {can(role, 'product:update') && (
@@ -65,7 +54,7 @@ export function ProductActions({
 
       <Menu trigger={<IconButton icon={<MoreHorizontal size={16} />} label="More actions" variant="outlined" />}>
         {can(role, 'product:create') && (
-          <MenuItem icon={<Copy size={14} />} onSelect={() => void duplicate()}>
+          <MenuItem icon={<Copy size={14} />} onSelect={() => setDuplicateOpen(true)}>
             Duplicate
           </MenuItem>
         )}
@@ -79,13 +68,24 @@ export function ProductActions({
         )}
       </Menu>
 
+      <DuplicateProductDialog
+        open={duplicateOpen}
+        onOpenChange={setDuplicateOpen}
+        productId={productId}
+        productName={productName}
+        onDuplicated={(copy) => {
+          router.push(`/products/${copy.slug}`);
+          router.refresh();
+        }}
+      />
+
       <Dialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         tone="danger"
         icon={<AlertTriangle size={18} />}
         title={`Delete ${productName}?`}
-        description="The product is removed from search, tables and reports. This is a soft delete — the record and its supplier links stay in the audit trail and can be restored by an administrator."
+        description="The product is hidden from ASTRA: search, tables, reports and the synthesis graph stop showing it. The record and its supplier links are kept in the database. This build cannot restore a deleted product."
         cancelLabel="Cancel"
         confirmLabel="Delete product"
         confirmLoading={busy}

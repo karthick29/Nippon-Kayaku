@@ -13,10 +13,11 @@ import {
   Search,
   Settings,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { ReactNode, Ref } from 'react';
 import { cx } from '@/lib/cn';
 import { Tooltip } from '@/components/vbds';
 import { LogoMark } from './Logo';
+import { PRODUCT_NAME } from '@/lib/brand';
 
 interface NavEntry {
   href: string;
@@ -64,11 +65,13 @@ export function Sidebar({
   onToggleCollapsed,
   onNavigate,
   counts,
+  sidebarRef,
 }: {
   collapsed: boolean;
   onToggleCollapsed: () => void;
   onNavigate?: () => void;
   counts?: { products: number; companies: number };
+  sidebarRef?: Ref<HTMLElement>;
 }) {
   const pathname = usePathname();
 
@@ -79,12 +82,18 @@ export function Sidebar({
     item.href === '/products' ? counts?.products : item.href === '/companies' ? counts?.companies : undefined;
 
   return (
-    <aside className="astra-sidebar">
-      <Link href="/dashboard" className="astra-sidebar__brand" onClick={onNavigate}>
+    <aside id="astra-sidebar" className="astra-sidebar" ref={sidebarRef}>
+      {/* When collapsed the wordmark is display:none, so the link needs its own name. */}
+      <Link
+        href="/dashboard"
+        className="astra-sidebar__brand"
+        onClick={onNavigate}
+        aria-label={collapsed ? PRODUCT_NAME : undefined}
+      >
         <LogoMark />
         {!collapsed && (
           <span style={{ minWidth: 0 }}>
-            <span className="astra-sidebar__wordmark">nipponkayaku</span>
+            <span className="astra-sidebar__wordmark">{PRODUCT_NAME}</span>
             <span className="astra-sidebar__tagline" style={{ display: 'block' }}>
               Chemical Intelligence
             </span>
@@ -100,12 +109,14 @@ export function Sidebar({
               const active = isActive(item);
               const count = countFor(item);
 
+              // Collapsed, the label is display:none, so the link's name comes from aria-label.
               const link = (
                 <Link
                   key={item.href}
                   href={item.href}
                   onClick={onNavigate}
                   aria-current={active ? 'page' : undefined}
+                  aria-label={collapsed ? item.label : undefined}
                   className={cx('astra-nav-item', active && 'astra-nav-item--active')}
                 >
                   <span className="astra-nav-item__icon" aria-hidden="true">

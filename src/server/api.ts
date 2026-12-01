@@ -61,11 +61,51 @@ export function route<Args extends unknown[]>(
   };
 }
 
-/** Reads and JSON-parses a request body, tolerating an empty body. */
+/** Request bodies are capped at 256 KB (decision D20). */
+const MAX_BODY_BYTES = 256 * 1024;
+
+/**
+ * Reads a JSON object from the request body. A body that is too large (413),
+ * is not JSON, or is not an object (400) is an error, never `{}`: a truncated
+ * PATCH used to save as a silent no-op with a 200.
+ */
 export async function readJson(request: Request): Promise<unknown> {
+  const declared = Number(request.headers.get('content-length'));
+  if (declared > MAX_BODY_BYTES) throw httpError(413, 'Request body is larger than 256 KB.');
+
+  const text = await readCapped(request);
+  let value: unknown;
   try {
-    return await request.json();
+    value = JSON.parse(text);
   } catch {
-    return {};
+    throw httpError(400, 'Request body must be valid JSON.');
   }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw httpError(400, 'Request body must be a JSON object.');
+  }
+  return value;
+}
+
+function httpError(status: number, message: string): Error & { status: number } {
+  return Object.assign(new Error(message), { status });
+}
+
+/** Reads the body as text and stops once it passes the cap, so a missing Content-Length cannot skip it. */
+async function readCapped(request: Request): Promise<string> {
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_BODY_BYTES) {
+      await reader.cancel();
+      throw httpError(413, 'Request body is larger than 256 KB.');
+    }
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
 }

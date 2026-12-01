@@ -23,7 +23,16 @@ export interface DrawingReport {
   hasReaction: boolean;
   /** Features only a query (SMARTS) can express, as phrases for a message. Empty for a specific molecule. */
   queryFeatures: string[];
+  /** Content a stored molecule cannot hold — images, shapes, text labels — as phrases for a message. */
+  nonMolecule: string[];
 }
+
+/** KET top-level types that are drawing, not molecule. Arrows and "+" are reactions, read separately. */
+const NON_MOLECULE_TYPES: Record<string, string> = {
+  image: 'an image',
+  simpleObject: 'a shape',
+  text: 'a text label',
+};
 
 interface KetAtom {
   type?: string;
@@ -89,11 +98,14 @@ export function inspectDrawing(ket: string): DrawingReport {
   let atomCount = 0;
   let hasReaction = false;
   const features = new Set<string>();
+  const extras = new Set<string>();
 
   for (const node of nodes) {
     if (node.type && /arrow|plus/i.test(node.type)) hasReaction = true;
+    if (node.type && NON_MOLECULE_TYPES[node.type]) extras.add(NON_MOLECULE_TYPES[node.type]!);
     if (!node.$ref) continue;
     const molecule = doc[node.$ref] as { type?: string; atoms?: KetAtom[]; bonds?: KetBond[] } | undefined;
+    if (molecule?.type && NON_MOLECULE_TYPES[molecule.type]) extras.add(NON_MOLECULE_TYPES[molecule.type]!);
     if (!molecule || molecule.type !== 'molecule') continue;
     for (const atom of molecule.atoms ?? []) {
       atomCount += 1;
@@ -111,7 +123,51 @@ export function inspectDrawing(ket: string): DrawingReport {
     atomCount,
     hasReaction,
     queryFeatures: [...features],
+    nonMolecule: [...extras],
   };
+}
+
+/**
+ * True when a file's text is a reaction rather than a molecule: an MDL reaction (`$RXN`), a
+ * reaction SMILES or SMARTS line (`A.B>C>D`), a CDXML scheme or step, or a KET document with
+ * arrows or "+" signs. It is read from the text because Ketcher's own import of a reaction file
+ * keeps the first molecule it finds and reports nothing about the rest.
+ */
+export function fileHoldsReaction(text: string): boolean {
+  const body = text.trim();
+  if (!body) return false;
+  if (/^\$RXN\b/m.test(body)) return true;
+  if (body.startsWith('{')) {
+    try {
+      return inspectDrawing(body).hasReaction;
+    } catch {
+      return false;
+    }
+  }
+  if (body.startsWith('<')) return /<(scheme|step)[\s>]/.test(body);
+  if (/V[23]000|M {2}END/.test(body)) return false; // a molecule record, not a reaction
+  const token = (body.split(/\r?\n/)[0] ?? '').trim().split(/\s+/)[0] ?? '';
+  return token.split('>').length === 3;
+}
+
+/**
+ * How many molecule records a MOL or SDF file holds (one `M  END` each). Ketcher opens the first
+ * record and drops the rest without a word, so the caller refuses a file with more than one.
+ * Anything without a molfile block counts as one: KET and CDXML carry their own structure lists.
+ */
+export function molfileRecordCount(text: string): number {
+  const body = text.trim();
+  if (!/V[23]000/.test(body)) return 1;
+  return Math.max(1, body.match(/^M {2}END\b/gm)?.length ?? 0);
+}
+
+/**
+ * How the editor reads the text it starts from: as a query pattern (SMARTS) when the editor
+ * writes queries and the text uses query syntax, otherwise as a molecule (SMILES). The two are
+ * never tried in the other order: RDKit reads `[#6]~[#6]` as SMILES, as two radical carbons.
+ */
+export function startReadAs(start: string, allowQuery: boolean): 'smarts' | 'smiles' {
+  return allowQuery && hasSmartsSyntax(start) ? 'smarts' : 'smiles';
 }
 
 /** "a, b and c" */

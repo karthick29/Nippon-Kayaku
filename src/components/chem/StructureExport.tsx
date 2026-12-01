@@ -75,6 +75,15 @@ function save(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/**
+ * Saves a molecule's picture as a file: SVG, or PNG at 3x on white. The editor's "Save picture" uses it
+ * too, so both places produce the same drawing. The SMILES must be a specific molecule.
+ */
+export async function downloadPicture(smiles: string, filename: string, format: 'svg' | 'png'): Promise<void> {
+  const svg = await standaloneSvg(smiles);
+  save(format === 'svg' ? new Blob([svg], { type: 'image/svg+xml' }) : await rasterise(svg, 3), `${filename}.${format}`);
+}
+
 type Format = 'mol' | 'svg' | 'png';
 
 export function StructureExport({ smiles, filename }: { smiles: string; /** Without extension. */ filename: string }) {
@@ -106,8 +115,7 @@ export function StructureExport({ smiles, filename }: { smiles: string; /** With
         const { molfile } = await fetchData<{ molfile: string }>(`/api/structure/molfile?smiles=${encodeURIComponent(smiles)}`);
         save(new Blob([molfile], { type: 'chemical/x-mdl-molfile' }), `${filename}.mol`);
       } else {
-        const svg = await standaloneSvg(smiles);
-        save(format === 'svg' ? new Blob([svg], { type: 'image/svg+xml' }) : await rasterise(svg, 3), `${filename}.${format}`);
+        await downloadPicture(smiles, filename, format);
       }
     } catch {
       setFailed(`The ${format.toUpperCase()} file couldn’t be created. Try again.`);

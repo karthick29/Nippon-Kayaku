@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useMemo } from 'react';
 import { Check, Minus } from 'lucide-react';
 import type { ColumnDef } from '@tanstack/react-table';
-import type { EquipmentKey, EquipmentMaster, ProductCompanyRow } from '@/lib/types';
+import type { CompanyEquipment, EquipmentKey, EquipmentMaster, ProductCompanyRow } from '@/lib/types';
 import { DataTable } from '@/components/data-table/DataTable';
 import { Badge, Tooltip } from '@/components/vbds';
 import { statusTone } from '@/lib/status';
@@ -18,12 +18,12 @@ import type { ExportColumn } from '@/lib/export';
    one chemical, every company that can make it and exactly what each one
    has to make it with.
 
-   Column set is the brief's, in order: Company Name, Location, Chemical
-   Staff, PhD, Established, Hoods, Autoclave, Flow Chemistry, Kilo Lab,
-   Rotavapor, Open Reaction, HPLC, GC, MS, Prep HPLC, NMR, Strength,
-   Presentation, Capital, Product Codes, Actions.
+   Columns, in order: Company Name, Location, Chemical Staff, PhD,
+   Established, one column per tracked capability (the equipment master's
+   sortOrder), Strength, Presentation, Capital, Product Codes, Supply Status,
+   Remarks, Actions. The export has the same columns, minus Actions.
 
-   Rendering rules that make 21 columns readable:
+   Rendering rules that make the wide table readable:
      · Company Name is sticky while scrolling horizontally.
      · Count capabilities render the number; a zero renders as an
        explicit dash, never a bare "0" that reads as data-entry noise.
@@ -32,20 +32,15 @@ import type { ExportColumn } from '@/lib/export';
        for screen readers — never colour alone.
    ════════════════════════════════════════════════════════════════════ */
 
-/** Column order from the brief. */
-const EQUIPMENT_ORDER: EquipmentKey[] = [
-  'hoods',
-  'autoclave',
-  'flowChemistry',
-  'kiloLab',
-  'rotavapor',
-  'openReaction',
-  'hplc',
-  'gc',
-  'ms',
-  'prepHplc',
-  'nmr',
-];
+/**
+ * What a capability reads as, on screen and in the export alike, so the two never disagree:
+ * a boolean reads "Yes", a count its number, and a spec its specification or else its capacity.
+ */
+function equipmentText(entry: CompanyEquipment, master: EquipmentMaster | undefined): string | number {
+  if (master?.valueType === 'boolean') return 'Yes';
+  if (master?.valueType === 'count') return entry.count ?? 0;
+  return entry.specification ?? entry.capacity ?? 'Available';
+}
 
 function EquipmentCell({
   row,
@@ -91,7 +86,7 @@ function EquipmentCell({
     return <span className="astra-table__num">{count}</span>;
   }
 
-  const text = entry.specification ?? entry.capacity ?? 'Available';
+  const text = String(equipmentText(entry, master));
   return (
     <Tooltip content={entry.remarks ? `${text} — ${entry.remarks}` : text}>
       <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis' }}>{text}</span>
@@ -110,6 +105,12 @@ export function ProductCompaniesTable({
 }) {
   const masterByKey = useMemo(
     () => new Map(equipmentMaster.map((e) => [e.key, e])),
+    [equipmentMaster],
+  );
+  // One column per tracked capability, in the equipment master's order, so a capability in
+  // the master can never be missing from this table.
+  const equipmentKeys = useMemo(
+    () => [...equipmentMaster].sort((a, b) => a.sortOrder - b.sortOrder).map((e) => e.key),
     [equipmentMaster],
   );
 
@@ -159,7 +160,7 @@ export function ProductCompaniesTable({
       },
     ];
 
-    const equipmentColumns: ColumnDef<ProductCompanyRow, unknown>[] = EQUIPMENT_ORDER.map((key) => {
+    const equipmentColumns: ColumnDef<ProductCompanyRow, unknown>[] = equipmentKeys.map((key) => {
       const master = masterByKey.get(key);
       return {
         id: key,
@@ -168,7 +169,7 @@ export function ProductCompaniesTable({
         accessorFn: (row: ProductCompanyRow) => {
           const entry = row.equipment[key];
           if (!entry?.available) return '';
-          return entry.count ?? entry.specification ?? 'Yes';
+          return equipmentText(entry, master);
         },
         cell: ({ row }) => <EquipmentCell row={row.original} equipmentKey={key} master={master} />,
       };
@@ -230,6 +231,20 @@ export function ProductCompaniesTable({
         ),
       },
       {
+        id: 'remarks',
+        header: 'Remarks',
+        size: 220,
+        accessorFn: (row) => row.remarks ?? '',
+        cell: ({ getValue }) => {
+          const text = orDash(String(getValue()));
+          return (
+            <Tooltip content={text}>
+              <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis' }}>{text}</span>
+            </Tooltip>
+          );
+        },
+      },
+      {
         id: 'actions',
         header: 'Actions',
         size: 90,
@@ -252,10 +267,10 @@ export function ProductCompaniesTable({
     ];
 
     return [...base, ...equipmentColumns, ...tail];
-  }, [masterByKey]);
+  }, [masterByKey, equipmentKeys]);
 
   const exportColumns: ExportColumn<ProductCompanyRow>[] = useMemo(() => {
-    const equipmentExports: ExportColumn<ProductCompanyRow>[] = EQUIPMENT_ORDER.map((key) => {
+    const equipmentExports: ExportColumn<ProductCompanyRow>[] = equipmentKeys.map((key) => {
       const master = masterByKey.get(key);
       return {
         header: master?.name ?? key,
@@ -263,9 +278,7 @@ export function ProductCompaniesTable({
         accessor: (row: ProductCompanyRow) => {
           const entry = row.equipment[key];
           if (!entry?.available) return 'NA';
-          if (master?.valueType === 'boolean') return 'Yes';
-          if (master?.valueType === 'count') return entry.count ?? 0;
-          return entry.specification ?? 'Yes';
+          return equipmentText(entry, master);
         },
       };
     });
@@ -284,7 +297,7 @@ export function ProductCompaniesTable({
       { header: 'Supply Status', accessor: (r) => r.status, width: 14 },
       { header: 'Remarks', accessor: (r) => r.remarks ?? '', width: 46 },
     ];
-  }, [masterByKey]);
+  }, [masterByKey, equipmentKeys]);
 
   return (
     <DataTable

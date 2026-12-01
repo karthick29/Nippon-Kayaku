@@ -220,7 +220,10 @@ model Product {
   /// Route inputs where this product is consumed — the where-used edges.
   usedIn      RouteInput[]     @relation("RouteInputProduct")
 
-  @@unique([casNumber, deletedAt], name: "unique_active_cas")
+  // Active CAS numbers are unique (decision D9). The repository checks this before every write,
+  // and prisma/migrations adds a partial unique index on cas_number WHERE deleted_at IS NULL.
+  // Prisma cannot declare a partial index, so there is no @@unique here: a composite on
+  // (casNumber, deletedAt) never fires for active rows, because NULLs are distinct.
   @@index([applicationId])
   @@index([categoryId])
   @@index([status])
@@ -231,7 +234,7 @@ model Product {
   @@map("products")
 }
 
-/// Append-only version history powering the product History tab.
+/// Reserved. No code writes this table yet: the product History tab reads audit_logs.
 model ProductVersion {
   id        String   @id @default(cuid())
   productId String   @map("product_id")

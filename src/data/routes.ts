@@ -5,7 +5,7 @@ import type { Product, RouteInputRole, SynthesisRoute } from '@/lib/types';
 
    Established literature / industrial routes for catalogue products.
    Every route ships as `unreviewed`: they are plausible, cited-style
-   summaries, not process documentation, and a Nippon Kayaku chemist
+   summaries, not process documentation, and a staff chemist
    should confirm each before it's relied on.
 
    Products are referenced by CAS number, never by position, so

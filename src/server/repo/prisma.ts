@@ -5,7 +5,6 @@ import type {
   CompanyEquipment,
   CompanyQuery,
   CompanyRow,
-  CountBucket,
   DashboardMetrics,
   DocumentRecord,
   EquipmentKey,
@@ -31,16 +30,61 @@ import { routeEdges, traceConsumers, type RouteEdge } from '@/lib/synthesis';
 import { assertRouteWritable, routeChanges } from '@/server/synthesis';
 import { runStructureSearch } from '@/server/chem/structure-search';
 import { bestMatch, scoreMatch } from '@/lib/search-core';
-import { slugify } from '@/lib/slug';
+import { slugify, uniqueSlug } from '@/lib/slug';
+import { throwFieldError } from '@/server/field-error';
 import { APPLICATIONS, EQUIPMENT_MASTER, LOCATIONS } from '@/data/masters';
-import type { Actor, CompanyInput, ProductInput, Repository, RouteWriteInput } from './contract';
+import type {
+  Actor,
+  BulkProductPatch,
+  CompanyInput,
+  ProductInput,
+  ProductPatch,
+  Repository,
+  RouteWriteInput,
+} from './contract';
+import {
+  bySlug,
+  compareValues,
+  finishCompanyList,
+  finishProductList,
+  pageCountFor,
+  pageWindow,
+} from './lists';
+import {
+  buildDashboard,
+  buildEquipmentCoverage,
+  recentProductIds,
+  type MetricCompany,
+  type MetricEquipment,
+  type MetricProduct,
+} from './metrics';
+import {
+  assertCasAvailable,
+  assertCompanyRefs,
+  assertProductRefs,
+  casIssues,
+  linkProductCodes,
+  noteChange,
+  productRefIssues,
+  ruleIssue,
+  sameValue,
+  storedProductValues,
+  throwIssues,
+  type CasLookup,
+  type FieldChanges,
+  type LocationLookup,
+  type ProductRefLookup,
+  type RuleIssues,
+} from './rules';
 
 /* ════════════════════════════════════════════════════════════════════
    PostgreSQL adapter.
 
    Enabled with ASTRA_DATA_SOURCE=prisma and a DATABASE_URL. Implements
-   the same Repository contract as the in-memory adapter, so nothing
-   above this file changes when you switch.
+   the same Repository contract as the in-memory adapter. Filters run in
+   SQL; ordering, ranking and paging run in ./lists; the dashboard in
+   ./metrics; write rules in ./rules. Each write and its audit rows share
+   one transaction.
 
    Setup:
      npm run db:generate && npm run db:push && npm run db:seed
@@ -59,6 +103,7 @@ type Delegate = {
   create: (args: any) => Promise<any>;
   update: (args: any) => Promise<any>;
   updateMany: (args: any) => Promise<{ count: number }>;
+  createMany: (args: any) => Promise<{ count: number }>;
   count: (args?: any) => Promise<number>;
   groupBy?: (args: any) => Promise<any[]>;
 };
@@ -77,11 +122,12 @@ interface PrismaLike {
   document: Delegate;
   synthesisRoute: Delegate;
   routeInput: Delegate;
+  $transaction: <T>(fn: (tx: PrismaLike) => Promise<T>, options?: { timeout?: number }) => Promise<T>;
+  $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>;
   $disconnect: () => Promise<void>;
 }
 
 declare global {
-  // eslint-disable-next-line no-var
   var __astraPrisma: PrismaLike | undefined;
 }
 
@@ -201,27 +247,46 @@ function toInputRows(inputs: RouteWriteInput['inputs']) {
   }));
 }
 
-/** Live routes as graph edges, optionally without the route being edited. */
-async function loadEdges(excludeRouteId?: string): Promise<RouteEdge[]> {
-  const rows = await client().synthesisRoute.findMany({
-    where: { deletedAt: null, ...(excludeRouteId ? { id: { not: excludeRouteId } } : {}) },
-    include: { inputs: true },
+/**
+ * Live routes as graph edges (decision D11). Soft-deleted routes, routes whose
+ * output is soft-deleted, and inputs that name a soft-deleted product are left
+ * out. `excludeRouteId` drops the route being edited.
+ */
+async function loadEdges(excludeRouteId?: string, db: PrismaLike = client()): Promise<RouteEdge[]> {
+  const rows = await db.synthesisRoute.findMany({
+    where: {
+      deletedAt: null,
+      product: { deletedAt: null },
+      ...(excludeRouteId ? { id: { not: excludeRouteId } } : {}),
+    },
+    include: { inputs: { include: { product: { select: { deletedAt: true } } } } },
   });
-  return routeEdges(rows.map(mapRoute));
+  return routeEdges(
+    rows
+      .map((row: any) => ({
+        ...row,
+        inputs: row.inputs.filter((input: any) => !input.productId || (input.product && !input.product.deletedAt)),
+      }))
+      .map(mapRoute),
+  );
 }
 
-/** Names of the active catalogue products among `ids` — what assertRouteWritable needs, fetched up front. */
-async function activeNames(ids: Array<string | undefined>): Promise<Map<string, string>> {
+/** Names of the active catalogue products among `ids`, which is what assertRouteWritable needs. */
+async function activeNames(db: PrismaLike, ids: Array<string | undefined>): Promise<Map<string, string>> {
   const wanted = ids.filter((id): id is string => Boolean(id));
   if (!wanted.length) return new Map();
-  const rows = await client().product.findMany({ where: { id: { in: wanted }, deletedAt: null }, select: { id: true, name: true } });
+  const rows = await db.product.findMany({
+    where: { id: { in: wanted }, deletedAt: null },
+    select: { id: true, name: true },
+  });
   return new Map(rows.map((r: any) => [r.id, r.name]));
 }
 
 const COMPANY_INCLUDE = {
   location: true,
   equipment: { include: { equipment: true } },
-  products: true,
+  // Only what a product count needs: whether each linked product is still live.
+  products: { select: { productId: true, product: { select: { deletedAt: true } } } },
 } as const;
 
 function mapProduct(row: any): Product {
@@ -255,7 +320,8 @@ function mapProductRow(row: any): ProductRow {
       name: link.company.name,
       slug: link.company.slug,
       locationName: link.company.location?.name ?? 'Unknown',
-    }));
+    }))
+    .sort((a: any, b: any) => compareValues(a.name, b.name) || bySlug(a, b));
 
   return { ...mapProduct(row), companyCount: companies.length, companies };
 }
@@ -285,7 +351,9 @@ function mapCompany(row: any): Company {
 function mapCompanyRow(row: any): CompanyRow {
   return {
     ...mapCompany(row),
-    productCount: new Set((row.products ?? []).map((p: any) => p.productId)).size,
+    productCount: new Set(
+      (row.products ?? []).filter((link: any) => link.product && !link.product.deletedAt).map((link: any) => link.productId),
+    ).size,
     equipmentCount: (row.equipment ?? []).filter((e: any) => e.available).length,
   };
 }
@@ -331,73 +399,336 @@ function mapUser(row: any): User {
   };
 }
 
-function paginate<T>(rows: T[], page = 1, pageSize = 25): Paginated<T> {
-  const total = rows.length;
-  const size = Math.max(1, Math.min(200, pageSize));
-  const pageCount = Math.max(1, Math.ceil(total / size));
-  const current = Math.min(Math.max(1, page), pageCount);
-  const start = (current - 1) * size;
-  return { rows: rows.slice(start, start + size), total, page: current, pageSize: size, pageCount };
+function metricProduct(row: any): MetricProduct {
+  return {
+    id: row.id,
+    slug: row.slug,
+    status: FROM_DB[row.status] ?? 'Development',
+    applicationId: row.applicationId,
+    categoryId: row.categoryId,
+    createdAt: row.createdAt.toISOString(),
+  };
 }
 
-const ORDERABLE = new Set(['name', 'casNumber', 'status', 'createdAt', 'updatedAt', 'established', 'chemicalStaff', 'phdCount']);
+function metricCompany(row: any): MetricCompany {
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    locationId: row.locationId,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function metricEquipment(row: any): MetricEquipment {
+  return {
+    companyId: row.companyId,
+    equipmentKey: row.equipment?.key as EquipmentKey,
+    available: row.available,
+  };
+}
+
+/* ── Write rules over the database ──────────────────────────────── */
+
+function productRefLookup(db: PrismaLike): ProductRefLookup {
+  return {
+    hasApplication: async (id) => Boolean(await db.application.findUnique({ where: { id }, select: { id: true } })),
+    hasCategory: async (id) => Boolean(await db.productCategory.findUnique({ where: { id }, select: { id: true } })),
+    hasLiveCompany: async (id) =>
+      Boolean(await db.company.findFirst({ where: { id, deletedAt: null }, select: { id: true } })),
+  };
+}
+
+function locationLookup(db: PrismaLike): LocationLookup {
+  return {
+    hasLocation: async (id) => Boolean(await db.companyLocation.findUnique({ where: { id }, select: { id: true } })),
+  };
+}
+
+function casLookup(db: PrismaLike): CasLookup {
+  return {
+    activeHolder: async (casNumber, exceptId) => {
+      const row = await db.product.findFirst({
+        where: { casNumber, deletedAt: null, ...(exceptId ? { id: { not: exceptId } } : {}) },
+        select: { name: true },
+      });
+      return row ? row.name : null;
+    },
+  };
+}
+
+/** Slugs that rows already hold, soft-deleted rows included (decision D8), among those starting with one of `bases`. */
+async function takenSlugs(db: PrismaLike, model: 'product' | 'company', bases: string[]): Promise<Set<string>> {
+  const prefixes = [...new Set(bases)];
+  if (!prefixes.length) return new Set();
+  const delegate = model === 'product' ? db.product : db.company;
+  const rows = await delegate.findMany({
+    where: { OR: prefixes.map((base) => ({ slug: { startsWith: base } })) },
+    select: { slug: true },
+  });
+  return new Set(rows.map((row: any) => row.slug as string));
+}
+
+/**
+ * A slug no row uses, soft-deleted rows included, so a URL is never reused
+ * (decision D8). The name's slug is the base; -2, -3 and so on follow.
+ */
+async function freeSlug(db: PrismaLike, model: 'product' | 'company', name: string, fallback: string): Promise<string> {
+  const base = slugify(name, fallback);
+  const taken = await takenSlugs(db, model, [base]);
+  return uniqueSlug(base, (slug) => taken.has(slug));
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'P2002';
+}
+
+/**
+ * Runs one write, mapping database unique violations onto the form:
+ *  - a CAS number taken by a concurrent write is a 422 on casNumber;
+ *  - a slug taken by a concurrent create is retried with the next free slug
+ *    (`slugRetries` times, each in a fresh transaction), then becomes a 422 on name.
+ */
+async function guardUnique<T>(attempt: () => Promise<T>, slugRetries = 0): Promise<T> {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      const target = JSON.stringify((error as { meta?: { target?: unknown } }).meta?.target ?? '').toLowerCase();
+      if (target.includes('cas')) {
+        throwFieldError(['casNumber'], 'Another active product already uses this CAS number');
+      }
+      if (target.includes('slug')) {
+        if (tries < slugRetries) continue;
+        throwFieldError(['name'], 'This name is being used by another record. Try again.');
+      }
+      throw error;
+    }
+  }
+}
+
+/* ── Audit ──────────────────────────────────────────────────────── */
+
+type AuditEntry = Omit<AuditLog, 'id' | 'createdAt'>;
+
+function auditData(entry: AuditEntry) {
+  return {
+    action: entry.action,
+    entity: entry.entity,
+    entityId: entry.entityId,
+    entityLabel: entry.entityLabel,
+    actorId: entry.actorId === 'system' ? null : entry.actorId,
+    actorName: entry.actorName,
+    summary: entry.summary,
+    changes: entry.changes ?? undefined,
+  };
+}
+
+async function writeAudit(db: PrismaLike, entry: AuditEntry): Promise<AuditLog> {
+  return mapAudit(await db.auditLog.create({ data: auditData(entry) }));
+}
+
+/* ── Field diffs ────────────────────────────────────────────────── */
+
+/**
+ * The stored values a product PATCH changes, and the audit diff for them.
+ * Null (or '') clears a clearable field; undefined leaves it alone (decision D7).
+ * The slug never changes (decision D8).
+ */
+function productPatchData(
+  row: any,
+  patch: ProductPatch | BulkProductPatch,
+): { data: Record<string, unknown>; changes: FieldChanges } {
+  const current = {
+    ...row,
+    molecularWeight: row.molecularWeight === null || row.molecularWeight === undefined ? null : Number(row.molecularWeight),
+  };
+  const data: Record<string, unknown> = {};
+  const changes: FieldChanges = {};
+  const put = (field: string, next: unknown, clearable: boolean) => {
+    if (next === undefined || (next === null && !clearable)) return;
+    const value = clearable && (next === null || next === '') ? null : next;
+    const was = current[field];
+    if (sameValue(was, value)) return;
+    data[field] = value;
+    noteChange(changes, field, was, value);
+  };
+
+  const p = patch as ProductPatch;
+  put('name', p.name, false);
+  put('casNumber', p.casNumber, false);
+  put('smiles', p.smiles, true);
+  put('inchiKey', p.inchiKey, true);
+  put('molecularFormula', p.molecularFormula, true);
+  put('molecularWeight', p.molecularWeight, true);
+  put('description', p.description, true);
+  put('synonyms', p.synonyms, false);
+  put('applicationId', p.applicationId, false);
+  put('categoryId', p.categoryId, false);
+  if (p.status !== undefined && p.status !== FROM_DB[row.status]) {
+    data.status = TO_DB[p.status];
+    noteChange(changes, 'status', FROM_DB[row.status], p.status);
+  }
+  return { data, changes };
+}
+
+/** The same rule for company fields. The slug never changes (decision D8). */
+function companyPatchData(
+  row: any,
+  patch: Partial<CompanyInput>,
+): { data: Record<string, unknown>; changes: FieldChanges } {
+  const data: Record<string, unknown> = {};
+  const changes: FieldChanges = {};
+  const put = (field: string, next: unknown, clearable: boolean) => {
+    if (next === undefined || (next === null && !clearable)) return;
+    const value = clearable && (next === null || next === '') ? null : next;
+    const was = row[field];
+    if (sameValue(was, value)) return;
+    data[field] = value;
+    noteChange(changes, field, was, value);
+  };
+
+  put('name', patch.name, false);
+  put('locationId', patch.locationId, false);
+  put('chemicalStaff', patch.chemicalStaff, false);
+  put('phdCount', patch.phdCount, false);
+  put('established', patch.established, false);
+  put('capital', patch.capital, true);
+  put('strength', patch.strength, true);
+  put('presentation', patch.presentation, true);
+  put('remarks', patch.remarks, true);
+  put('website', patch.website, true);
+  put('contactEmail', patch.contactEmail, true);
+  return { data, changes };
+}
+
+/* ── Queries ────────────────────────────────────────────────────── */
+
+/**
+ * SQL filters for the product list. Each supplier facet is its own "some live
+ * supplier" test, as in the memory adapter. The equipment facet requires one
+ * supplier to hold every selected capability (decision D13).
+ */
+function productWhere(query: ProductQuery): Record<string, unknown> {
+  const where: Record<string, unknown> = { deletedAt: null };
+  if (query.status?.length) where.status = { in: query.status.map((s) => TO_DB[s]) };
+  if (query.applicationId?.length) where.applicationId = { in: query.applicationId };
+  if (query.categoryId?.length) where.categoryId = { in: query.categoryId };
+
+  const supplierFacets: Record<string, unknown>[] = [];
+  if (query.companyId?.length) {
+    supplierFacets.push({ companies: { some: { companyId: { in: query.companyId }, company: { deletedAt: null } } } });
+  }
+  if (query.locationId?.length) {
+    supplierFacets.push({
+      companies: { some: { company: { deletedAt: null, locationId: { in: query.locationId } } } },
+    });
+  }
+  if (query.equipment?.length) {
+    supplierFacets.push({
+      companies: {
+        some: {
+          company: {
+            deletedAt: null,
+            AND: query.equipment.map((key) => ({ equipment: { some: { available: true, equipment: { key } } } })),
+          },
+        },
+      },
+    });
+  }
+  if (supplierFacets.length) where.AND = supplierFacets;
+  return where;
+}
+
+function companyWhere(query: CompanyQuery): Record<string, unknown> {
+  const where: Record<string, unknown> = { deletedAt: null };
+  if (query.locationId?.length) where.locationId = { in: query.locationId };
+  if (query.minStaff) where.chemicalStaff = { gte: query.minStaff };
+  if (query.equipment?.length) {
+    where.AND = query.equipment.map((key) => ({ equipment: { some: { available: true, equipment: { key } } } }));
+  }
+  return where;
+}
+
+/** Live products that pass the list facets, before ordering and paging. */
+async function productRowsFor(query: ProductQuery): Promise<ProductRow[]> {
+  const records = await client().product.findMany({ where: productWhere(query), include: PRODUCT_INCLUDE });
+  return records.map(mapProductRow);
+}
+
+/**
+ * Taken first in every route write. The cycle check reads every live route, so two
+ * writes must not both run it before either commits. The lock is released at commit.
+ */
+async function lockRouteGraph(tx: PrismaLike): Promise<void> {
+  await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(7283041)) AS lock_taken`;
+}
+
+/**
+ * Writes one product and its audit row inside the caller's transaction. The
+ * checks have passed, and `slug` is the one they allocated.
+ */
+async function insertProductRow(tx: PrismaLike, input: ProductInput, slug: string, actor: Actor): Promise<ProductRow> {
+  const links = input.companies ?? [];
+  const capitalById = new Map<string, string | null>();
+  if (links.length) {
+    const companies = await tx.company.findMany({
+      where: { id: { in: links.map((l) => l.companyId) } },
+      select: { id: true, capital: true },
+    });
+    for (const c of companies) capitalById.set(c.id, c.capital ?? null);
+  }
+
+  const created = await tx.product.create({
+    data: {
+      name: input.name,
+      slug,
+      casNumber: input.casNumber,
+      smiles: input.smiles || null,
+      inchiKey: input.inchiKey || null,
+      molecularFormula: input.molecularFormula || null,
+      molecularWeight: input.molecularWeight ?? null,
+      applicationId: input.applicationId,
+      categoryId: input.categoryId,
+      status: TO_DB[input.status],
+      description: input.description || null,
+      synonyms: input.synonyms ?? [],
+      companies: links.length
+        ? {
+            create: links.map((c, i) => ({
+              companyId: c.companyId,
+              productCodes: linkProductCodes(c.productCodes, i),
+              strength: c.strength || null,
+              presentation: c.presentation || null,
+              remarks: c.remarks || null,
+              capital: capitalById.get(c.companyId) ?? null,
+              status: TO_DB[input.status],
+            })),
+          }
+        : undefined,
+    },
+    include: PRODUCT_INCLUDE,
+  });
+
+  await writeAudit(tx, {
+    action: 'CREATE',
+    entity: 'product',
+    entityId: created.id,
+    entityLabel: created.name,
+    actorId: actor.id,
+    actorName: actor.name,
+    summary: `${actor.name} added product ${created.name}`,
+  });
+
+  return mapProductRow(created);
+}
 
 /* ── Adapter ────────────────────────────────────────────────────── */
 
 export const prismaRepo: Repository = {
   async listProducts(query: ProductQuery): Promise<Paginated<ProductRow>> {
-    const db = client();
-
-    // Structural filters run in SQL; fuzzy text ranking runs in memory
-    // over the filtered set, because Postgres LIKE cannot reproduce the
-    // subsequence scoring used everywhere else. For a large corpus,
-    // replace this with a pg_trgm similarity index — see
-    // docs/ARCHITECTURE.md § Search.
-    const where: Record<string, unknown> = { deletedAt: null };
-    if (query.status?.length) where.status = { in: query.status.map((s) => TO_DB[s]) };
-    if (query.applicationId?.length) where.applicationId = { in: query.applicationId };
-    if (query.categoryId?.length) where.categoryId = { in: query.categoryId };
-
-    const companyFilter: Record<string, unknown> = {};
-    if (query.companyId?.length) companyFilter.companyId = { in: query.companyId };
-    if (query.locationId?.length) companyFilter.company = { locationId: { in: query.locationId } };
-    if (query.equipment?.length) {
-      companyFilter.company = {
-        ...(companyFilter.company as object),
-        equipment: {
-          some: { available: true, equipment: { key: { in: query.equipment } } },
-        },
-      };
-    }
-    if (Object.keys(companyFilter).length) where.companies = { some: companyFilter };
-
-    const orderBy =
-      query.sort && ORDERABLE.has(query.sort) ? { [query.sort]: query.dir ?? 'asc' } : { name: 'asc' as const };
-
-    const records = await db.product.findMany({ where, include: PRODUCT_INCLUDE, orderBy });
-    let rows = records.map(mapProductRow);
-
-    if (query.q?.trim()) {
-      const q = query.q.trim();
-      rows = rows
-        .map((r) => ({
-          row: r,
-          score: bestMatch(q, [
-            { name: 'name', value: r.name, weight: 1 },
-            { name: 'casNumber', value: r.casNumber, weight: 1, cas: true },
-            { name: 'synonyms', value: r.synonyms.join(' '), weight: 0.8 },
-            { name: 'molecularFormula', value: r.molecularFormula, weight: 0.7 },
-            { name: 'applicationName', value: r.applicationName, weight: 0.6 },
-            { name: 'companies', value: r.companies.map((c) => c.name).join(' '), weight: 0.55 },
-            { name: 'description', value: r.description, weight: 0.25 },
-          ]).score,
-        }))
-        .filter((s) => s.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map((s) => s.row);
-    }
-
-    return paginate(rows, query.page, query.pageSize);
+    return finishProductList(await productRowsFor(query), query);
   },
 
   async getProduct(idOrSlug: string): Promise<ProductRow | null> {
@@ -414,10 +745,9 @@ export const prismaRepo: Repository = {
     const links = await db.productCompany.findMany({
       where: { productId, company: { deletedAt: null } },
       include: { company: { include: COMPANY_INCLUDE } },
-      orderBy: { company: { name: 'asc' } },
     });
 
-    return links.map((link: any) => {
+    const rows: ProductCompanyRow[] = links.map((link: any) => {
       const equipment = {} as Record<EquipmentKey, CompanyEquipment | undefined>;
       for (const spec of EQUIPMENT_MASTER) {
         const entry = (link.company.equipment ?? []).find((e: any) => e.equipment?.key === spec.key);
@@ -436,192 +766,192 @@ export const prismaRepo: Repository = {
         status: FROM_DB[link.status] ?? 'Development',
       };
     });
+
+    return rows.sort((a, b) => compareValues(a.company.name, b.company.name) || bySlug(a.company, b.company));
   },
 
   async createProduct(input: ProductInput, actor: Actor): Promise<ProductRow> {
     const db = client();
-
-    const created = await db.product.create({
-      data: {
-        name: input.name,
-        slug: slugify(input.name),
-        casNumber: input.casNumber,
-        smiles: input.smiles || null,
-        inchiKey: input.inchiKey || null,
-        molecularFormula: input.molecularFormula ?? null,
-        molecularWeight: input.molecularWeight ?? null,
-        applicationId: input.applicationId,
-        categoryId: input.categoryId,
-        status: TO_DB[input.status],
-        description: input.description ?? null,
-        synonyms: input.synonyms ?? [],
-        companies: input.companies?.length
-          ? {
-              create: input.companies.map((c) => ({
-                companyId: c.companyId,
-                productCodes: c.productCodes,
-                strength: c.strength ?? null,
-                presentation: c.presentation ?? null,
-                remarks: c.remarks ?? null,
-                status: TO_DB[input.status],
-              })),
-            }
-          : undefined,
-      },
-      include: PRODUCT_INCLUDE,
-    });
-
-    await prismaRepo.recordAudit({
-      action: 'CREATE',
-      entity: 'product',
-      entityId: created.id,
-      entityLabel: created.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} added product ${created.name}`,
-    });
-
-    return mapProductRow(created);
+    return guardUnique(
+      () =>
+        db.$transaction(async (tx) => {
+          throwIssues([
+            ...(await productRefIssues(productRefLookup(tx), input)),
+            ...(await casIssues(casLookup(tx), input.casNumber)),
+          ]);
+          const slug = await freeSlug(tx, 'product', input.name, 'product');
+          return insertProductRow(tx, input, slug, actor);
+        }),
+      2,
+    );
   },
 
-  async updateProduct(id: string, input: Partial<ProductInput>, actor: Actor): Promise<ProductRow | null> {
+  async createProducts(rows: ProductInput[], actor: Actor): Promise<ProductRow[]> {
+    if (rows.length === 0) return [];
     const db = client();
-    const existing = await db.product.findUnique({ where: { id }, include: PRODUCT_INCLUDE });
-    if (!existing || existing.deletedAt) return null;
+    return guardUnique(
+      () =>
+        db.$transaction(
+          async (tx) => {
+            // Every row is checked before the first write. A failing batch writes nothing and
+            // throws one ZodError with an issue per failing field; each path starts with the row index.
+            const issues: RuleIssues = [];
+            const taken = await takenSlugs(
+              tx,
+              'product',
+              rows.map((r) => slugify(r.name, 'product')),
+            );
+            const holderInBatch = new Map<string, string>();
+            const plannedSlugs = new Set<string>();
+            const slugs: string[] = [];
+            for (const [index, input] of rows.entries()) {
+              issues.push(...(await productRefIssues(productRefLookup(tx), input, [index])));
+              issues.push(...(await casIssues(casLookup(tx), input.casNumber, undefined, [index])));
+              const earlier = holderInBatch.get(input.casNumber);
+              if (earlier !== undefined) {
+                issues.push(
+                  ruleIssue([index, 'casNumber'], `CAS number ${input.casNumber} is also used by ${earlier} in this batch`),
+                );
+              } else {
+                holderInBatch.set(input.casNumber, input.name);
+              }
+              const slug = uniqueSlug(
+                slugify(input.name, 'product'),
+                (s) => taken.has(s) || plannedSlugs.has(s),
+              );
+              plannedSlugs.add(slug);
+              slugs.push(slug);
+            }
+            throwIssues(issues);
 
-    const data: Record<string, unknown> = {};
-    const changes: AuditLog['changes'] = {};
-    const set = (key: string, value: unknown, current: unknown) => {
-      if (value === undefined || value === current) return;
-      data[key] = value;
-      changes[key] = { from: current, to: value };
-    };
+            const created: ProductRow[] = [];
+            for (const [index, input] of rows.entries()) {
+              created.push(await insertProductRow(tx, input, slugs[index]!, actor));
+            }
+            return created;
+          },
+          { timeout: 30_000 },
+        ),
+      2,
+    );
+  },
 
-    set('name', input.name, existing.name);
-    if (input.name) data.slug = slugify(input.name);
-    set('casNumber', input.casNumber, existing.casNumber);
-    // '' clears the structure; stored as NULL.
-    if (input.smiles !== undefined) set('smiles', input.smiles || null, existing.smiles);
-    if (input.inchiKey !== undefined) set('inchiKey', input.inchiKey || null, existing.inchiKey);
-    set('molecularFormula', input.molecularFormula, existing.molecularFormula);
-    set('molecularWeight', input.molecularWeight, existing.molecularWeight);
-    set('applicationId', input.applicationId, existing.applicationId);
-    set('categoryId', input.categoryId, existing.categoryId);
-    set('description', input.description, existing.description);
-    if (input.status) set('status', TO_DB[input.status], existing.status);
-    if (input.synonyms) data.synonyms = input.synonyms;
+  async updateProduct(id: string, input: ProductPatch, actor: Actor): Promise<ProductRow | null> {
+    const db = client();
+    return guardUnique(() =>
+      db.$transaction(async (tx) => {
+        const existing = await tx.product.findUnique({ where: { id } });
+        if (!existing || existing.deletedAt) return null;
+        await assertProductRefs(productRefLookup(tx), input);
+        await assertCasAvailable(casLookup(tx), input.casNumber, id);
 
-    const updated = await db.product.update({ where: { id }, data, include: PRODUCT_INCLUDE });
+        const { data, changes } = productPatchData(existing, input);
+        const updated = await tx.product.update({ where: { id }, data, include: PRODUCT_INCLUDE });
 
-    await prismaRepo.recordAudit({
-      action: 'UPDATE',
-      entity: 'product',
-      entityId: id,
-      entityLabel: updated.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} updated product ${updated.name}`,
-      changes: Object.keys(changes).length ? changes : undefined,
-    });
+        await writeAudit(tx, {
+          action: 'UPDATE',
+          entity: 'product',
+          entityId: id,
+          entityLabel: updated.name,
+          actorId: actor.id,
+          actorName: actor.name,
+          summary: `${actor.name} updated product ${updated.name}`,
+          changes: Object.keys(changes).length ? changes : undefined,
+        });
 
-    return mapProductRow(updated);
+        return mapProductRow(updated);
+      }),
+    );
+  },
+
+  async updateProducts(ids: string[], input: BulkProductPatch, actor: Actor): Promise<{ changed: number }> {
+    const db = client();
+    const targetIds = [...new Set(ids)];
+    return db.$transaction(
+      async (tx) => {
+        await assertProductRefs(productRefLookup(tx), { applicationId: input.applicationId, categoryId: input.categoryId });
+        const rows: any[] = await tx.product.findMany({ where: { id: { in: targetIds }, deletedAt: null } });
+        if (rows.length === 0) return { changed: 0 };
+
+        // Only rows whose stored values would change are written.
+        const plans = rows
+          .map((row) => ({ row, changes: productPatchData(row, input).changes }))
+          .filter((plan) => Object.keys(plan.changes).length > 0);
+        if (plans.length === 0) return { changed: 0 };
+
+        const writeIds = plans.map((plan) => plan.row.id);
+        const before = new Map<string, string>(
+          rows.map((row) => [row.id, JSON.stringify(storedProductValues(mapProduct(row)))]),
+        );
+        const data: Record<string, unknown> = { updatedAt: new Date() };
+        if (input.status !== undefined) data.status = TO_DB[input.status];
+        if (input.applicationId !== undefined) data.applicationId = input.applicationId;
+        if (input.categoryId !== undefined) data.categoryId = input.categoryId;
+        await tx.product.updateMany({ where: { id: { in: writeIds }, deletedAt: null }, data });
+
+        // Compare before and after: a row counts only when its stored values differ now.
+        const after: any[] = await tx.product.findMany({ where: { id: { in: writeIds } } });
+        const afterById = new Map<string, string>(
+          after.map((row) => [row.id, JSON.stringify(storedProductValues(mapProduct(row)))]),
+        );
+        const changed = plans.filter((plan) => afterById.get(plan.row.id) !== before.get(plan.row.id));
+
+        if (changed.length) {
+          await tx.auditLog.createMany({
+            data: changed.map((plan) =>
+              auditData({
+                action: 'UPDATE',
+                entity: 'product',
+                entityId: plan.row.id,
+                entityLabel: plan.row.name,
+                actorId: actor.id,
+                actorName: actor.name,
+                summary: `${actor.name} updated product ${plan.row.name}`,
+                changes: plan.changes,
+              }),
+            ),
+          });
+        }
+
+        return { changed: changed.length };
+      },
+      { timeout: 15_000 },
+    );
   },
 
   async deleteProducts(ids: string[], actor: Actor): Promise<number> {
     const db = client();
-    const targets = await db.product.findMany({ where: { id: { in: ids }, deletedAt: null } });
-    if (targets.length === 0) return 0;
+    return db.$transaction(async (tx) => {
+      const targets = await tx.product.findMany({ where: { id: { in: ids }, deletedAt: null } });
+      if (targets.length === 0) return 0;
 
-    // Soft delete — the row and its history survive.
-    const result = await db.product.updateMany({
-      where: { id: { in: targets.map((t: any) => t.id) } },
-      data: { deletedAt: new Date() },
-    });
-
-    for (const target of targets) {
-      await prismaRepo.recordAudit({
-        action: 'DELETE',
-        entity: 'product',
-        entityId: target.id,
-        entityLabel: target.name,
-        actorId: actor.id,
-        actorName: actor.name,
-        summary: `${actor.name} deleted product ${target.name}`,
+      // Soft delete — the row and its history survive.
+      const result = await tx.product.updateMany({
+        where: { id: { in: targets.map((t: any) => t.id) }, deletedAt: null },
+        data: { deletedAt: new Date() },
       });
-    }
 
-    return result.count;
-  },
+      await tx.auditLog.createMany({
+        data: targets.map((target: any) =>
+          auditData({
+            action: 'DELETE',
+            entity: 'product',
+            entityId: target.id,
+            entityLabel: target.name,
+            actorId: actor.id,
+            actorName: actor.name,
+            summary: `${actor.name} deleted product ${target.name}`,
+          }),
+        ),
+      });
 
-  async duplicateProduct(id: string, actor: Actor): Promise<ProductRow | null> {
-    const db = client();
-    const source = await db.product.findFirst({
-      where: { id, deletedAt: null },
-      include: { companies: true },
+      return result.count;
     });
-    if (!source) return null;
-
-    return prismaRepo.createProduct(
-      {
-        name: `${source.name} (copy)`,
-        casNumber: source.casNumber,
-        smiles: source.smiles ?? undefined,
-        inchiKey: source.inchiKey ?? undefined,
-        molecularFormula: source.molecularFormula ?? undefined,
-        molecularWeight: source.molecularWeight ? Number(source.molecularWeight) : undefined,
-        applicationId: source.applicationId,
-        categoryId: source.categoryId,
-        status: 'Development',
-        description: source.description ?? undefined,
-        synonyms: source.synonyms ?? [],
-        companies: (source.companies ?? []).map((c: any) => ({
-          companyId: c.companyId,
-          productCodes: c.productCodes ?? [],
-          strength: c.strength ?? undefined,
-          presentation: c.presentation ?? undefined,
-          remarks: c.remarks ?? undefined,
-        })),
-      },
-      actor,
-    );
   },
 
   async listCompanies(query: CompanyQuery): Promise<Paginated<CompanyRow>> {
-    const db = client();
-
-    const where: Record<string, unknown> = { deletedAt: null };
-    if (query.locationId?.length) where.locationId = { in: query.locationId };
-    if (query.minStaff) where.chemicalStaff = { gte: query.minStaff };
-    if (query.equipment?.length) {
-      where.AND = query.equipment.map((key) => ({
-        equipment: { some: { available: true, equipment: { key } } },
-      }));
-    }
-
-    const orderBy =
-      query.sort && ORDERABLE.has(query.sort) ? { [query.sort]: query.dir ?? 'asc' } : { name: 'asc' as const };
-
-    const records = await db.company.findMany({ where, include: COMPANY_INCLUDE, orderBy });
-    let rows = records.map(mapCompanyRow);
-
-    if (query.q?.trim()) {
-      const q = query.q.trim();
-      rows = rows
-        .map((r) => ({
-          row: r,
-          score: bestMatch(q, [
-            { name: 'name', value: r.name, weight: 1 },
-            { name: 'locationName', value: r.locationName, weight: 0.7 },
-            { name: 'strength', value: r.strength, weight: 0.6 },
-            { name: 'remarks', value: r.remarks, weight: 0.3 },
-          ]).score,
-        }))
-        .filter((s) => s.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map((s) => s.row);
-    }
-
-    return paginate(rows, query.page, query.pageSize);
+    const records = await client().company.findMany({ where: companyWhere(query), include: COMPANY_INCLUDE });
+    return finishCompanyList(records.map(mapCompanyRow), query);
   },
 
   async getCompany(idOrSlug: string): Promise<CompanyRow | null> {
@@ -648,109 +978,128 @@ export const prismaRepo: Repository = {
     const rows = await db.product.findMany({
       where: { deletedAt: null, companies: { some: { companyId } } },
       include: PRODUCT_INCLUDE,
-      orderBy: { name: 'asc' },
     });
-    return rows.map(mapProductRow);
+    return rows.map(mapProductRow).sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b));
   },
 
   async createCompany(input: CompanyInput, actor: Actor): Promise<CompanyRow> {
     const db = client();
-    const masters = await db.equipmentMaster.findMany();
+    return guardUnique(
+      () =>
+        db.$transaction(async (tx) => {
+          await assertCompanyRefs(locationLookup(tx), input);
+          const slug = await freeSlug(tx, 'company', input.name, 'company');
+          const masters = await tx.equipmentMaster.findMany();
 
-    const created = await db.company.create({
-      data: {
-        name: input.name,
-        slug: slugify(input.name),
-        locationId: input.locationId,
-        chemicalStaff: input.chemicalStaff,
-        phdCount: input.phdCount,
-        established: input.established,
-        capital: input.capital ?? null,
-        strength: input.strength ?? null,
-        presentation: input.presentation ?? null,
-        remarks: input.remarks ?? null,
-        website: input.website ?? null,
-        contactEmail: input.contactEmail ?? null,
-        // Seed an empty capability row per type so the Equipment tab is
-        // a complete, editable matrix from day one.
-        equipment: { create: masters.map((m: any) => ({ equipmentId: m.id, available: false })) },
-      },
-      include: COMPANY_INCLUDE,
-    });
+          const created = await tx.company.create({
+            data: {
+              name: input.name,
+              slug,
+              locationId: input.locationId,
+              chemicalStaff: input.chemicalStaff,
+              phdCount: input.phdCount,
+              established: input.established,
+              capital: input.capital || null,
+              strength: input.strength || null,
+              presentation: input.presentation || null,
+              remarks: input.remarks || null,
+              website: input.website || null,
+              contactEmail: input.contactEmail || null,
+              // Seed an empty capability row per type so the Equipment tab is
+              // a complete, editable matrix from day one.
+              equipment: { create: masters.map((m: any) => ({ equipmentId: m.id, available: false })) },
+            },
+            include: COMPANY_INCLUDE,
+          });
 
-    await prismaRepo.recordAudit({
-      action: 'CREATE',
-      entity: 'company',
-      entityId: created.id,
-      entityLabel: created.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} added company ${created.name}`,
-    });
+          await writeAudit(tx, {
+            action: 'CREATE',
+            entity: 'company',
+            entityId: created.id,
+            entityLabel: created.name,
+            actorId: actor.id,
+            actorName: actor.name,
+            summary: `${actor.name} added company ${created.name}`,
+          });
 
-    return mapCompanyRow(created);
+          return mapCompanyRow(created);
+        }),
+      2,
+    );
   },
 
   async updateCompany(id: string, input: Partial<CompanyInput>, actor: Actor): Promise<CompanyRow | null> {
     const db = client();
-    const existing = await db.company.findUnique({ where: { id } });
-    if (!existing || existing.deletedAt) return null;
+    return db.$transaction(async (tx) => {
+      const existing = await tx.company.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) return null;
+      await assertCompanyRefs(locationLookup(tx), input);
 
-    const updated = await db.company.update({
-      where: { id },
-      data: { ...input, ...(input.name ? { slug: slugify(input.name) } : {}) },
-      include: COMPANY_INCLUDE,
+      const { data, changes } = companyPatchData(existing, input);
+      const updated = await tx.company.update({ where: { id }, data, include: COMPANY_INCLUDE });
+
+      await writeAudit(tx, {
+        action: 'UPDATE',
+        entity: 'company',
+        entityId: id,
+        entityLabel: updated.name,
+        actorId: actor.id,
+        actorName: actor.name,
+        summary: `${actor.name} updated company ${updated.name}`,
+        changes: Object.keys(changes).length ? changes : undefined,
+      });
+
+      return mapCompanyRow(updated);
     });
-
-    await prismaRepo.recordAudit({
-      action: 'UPDATE',
-      entity: 'company',
-      entityId: id,
-      entityLabel: updated.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} updated company ${updated.name}`,
-    });
-
-    return mapCompanyRow(updated);
   },
 
   async deleteCompanies(ids: string[], actor: Actor): Promise<number> {
     const db = client();
-    const targets = await db.company.findMany({ where: { id: { in: ids }, deletedAt: null } });
-    if (targets.length === 0) return 0;
+    return db.$transaction(async (tx) => {
+      const targets = await tx.company.findMany({ where: { id: { in: ids }, deletedAt: null } });
+      if (targets.length === 0) return 0;
 
-    const result = await db.company.updateMany({
-      where: { id: { in: targets.map((t: any) => t.id) } },
-      data: { deletedAt: new Date() },
-    });
-
-    for (const target of targets) {
-      await prismaRepo.recordAudit({
-        action: 'DELETE',
-        entity: 'company',
-        entityId: target.id,
-        entityLabel: target.name,
-        actorId: actor.id,
-        actorName: actor.name,
-        summary: `${actor.name} deleted company ${target.name}`,
+      const result = await tx.company.updateMany({
+        where: { id: { in: targets.map((t: any) => t.id) }, deletedAt: null },
+        data: { deletedAt: new Date() },
       });
-    }
 
-    return result.count;
+      await tx.auditLog.createMany({
+        data: targets.map((target: any) =>
+          auditData({
+            action: 'DELETE',
+            entity: 'company',
+            entityId: target.id,
+            entityLabel: target.name,
+            actorId: actor.id,
+            actorName: actor.name,
+            summary: `${actor.name} deleted company ${target.name}`,
+          }),
+        ),
+      });
+
+      return result.count;
+    });
   },
 
   async listRoutes(productId: string): Promise<SynthesisRouteView[]> {
     const rows = await client().synthesisRoute.findMany({
       where: { productId, deletedAt: null },
       include: ROUTE_INCLUDE,
-      orderBy: [{ isPreferred: 'desc' }, { name: 'asc' }],
     });
-    return rows.map(mapRouteView);
+    return rows
+      .map(mapRouteView)
+      .sort((a, b) => Number(b.isPreferred) - Number(a.isPreferred) || compareValues(a.name, b.name));
   },
 
   async getWhereUsed(productId: string, opts): Promise<WhereUsedEntry[]> {
-    const traced = traceConsumers(productId, await loadEdges(), opts?.maxDepth ?? 6);
+    // A removed product is never a node or a step: trace over edges between live products only
+    // (the same rule as liveEdges in lib/synthesis.ts).
+    const liveIds = new Set(
+      (await client().product.findMany({ where: { deletedAt: null }, select: { id: true } })).map((r: any) => r.id),
+    );
+    const edges = (await loadEdges()).filter((edge) => liveIds.has(edge.from) && liveIds.has(edge.to));
+    const traced = traceConsumers(productId, edges, opts?.maxDepth ?? 6);
     if (!traced.length) return [];
     const ids = [...new Set(traced.flatMap((c) => [c.productId, ...c.via]))];
     const rows = await client().product.findMany({ where: { id: { in: ids } }, include: SUMMARY_INCLUDE });
@@ -777,114 +1126,137 @@ export const prismaRepo: Repository = {
 
   async createRoute(productId: string, input: RouteWriteInput, actor: Actor): Promise<SynthesisRouteView | null> {
     const db = client();
-    const product = await db.product.findFirst({ where: { id: productId, deletedAt: null } });
-    if (!product) return null;
+    return db.$transaction(async (tx) => {
+      await lockRouteGraph(tx);
+      const product = await tx.product.findFirst({ where: { id: productId, deletedAt: null } });
+      if (!product) return null;
 
-    const names = await activeNames(input.inputs.map((i) => i.productId));
-    assertRouteWritable({ outputId: productId, input, edges: await loadEdges(), activeProductName: (id) => names.get(id) });
+      const names = await activeNames(tx, input.inputs.map((i) => i.productId));
+      assertRouteWritable({
+        outputId: productId,
+        input,
+        edges: await loadEdges(undefined, tx),
+        activeProductName: (id) => names.get(id),
+      });
 
-    if (input.isPreferred) {
-      await db.synthesisRoute.updateMany({ where: { productId, deletedAt: null }, data: { isPreferred: false } });
-    }
-    const created = await db.synthesisRoute.create({
-      data: {
-        productId,
-        name: input.name,
-        isPreferred: input.isPreferred,
-        reviewStatus: REVIEW_TO_DB[input.reviewStatus],
-        notes: input.notes || null,
-        inputs: { create: toInputRows(input.inputs) },
-      },
-      include: ROUTE_INCLUDE,
+      if (input.isPreferred) {
+        await tx.synthesisRoute.updateMany({ where: { productId, deletedAt: null }, data: { isPreferred: false } });
+      }
+      const created = await tx.synthesisRoute.create({
+        data: {
+          productId,
+          name: input.name,
+          isPreferred: input.isPreferred,
+          reviewStatus: REVIEW_TO_DB[input.reviewStatus],
+          notes: input.notes || null,
+          inputs: { create: toInputRows(input.inputs) },
+        },
+        include: ROUTE_INCLUDE,
+      });
+
+      await writeAudit(tx, {
+        action: 'CREATE',
+        entity: 'product',
+        entityId: productId,
+        entityLabel: product.name,
+        actorId: actor.id,
+        actorName: actor.name,
+        summary: `${actor.name} added synthesis route “${input.name}” to ${product.name}`,
+      });
+      return mapRouteView(created);
     });
-
-    await prismaRepo.recordAudit({
-      action: 'CREATE',
-      entity: 'product',
-      entityId: productId,
-      entityLabel: product.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} added synthesis route “${input.name}” to ${product.name}`,
-    });
-    return mapRouteView(created);
   },
 
   async updateRoute(routeId: string, input: RouteWriteInput, actor: Actor): Promise<SynthesisRouteView | null> {
     const db = client();
-    const existing = await db.synthesisRoute.findFirst({
-      where: { id: routeId, deletedAt: null },
-      include: { ...ROUTE_INCLUDE, product: true },
-    });
-    if (!existing || existing.product?.deletedAt) return null;
-
-    const names = await activeNames(input.inputs.map((i) => i.productId));
-    assertRouteWritable({
-      outputId: existing.productId,
-      input,
-      edges: await loadEdges(routeId),
-      activeProductName: (id) => names.get(id),
-    });
-
-    // Old inputs' names come from the include; new ones from the lookup above.
-    const oldNames = new Map<string, string>(
-      existing.inputs.filter((i: any) => i.product).map((i: any) => [i.product.id, i.product.name]),
-    );
-    const changes = routeChanges(mapRoute(existing), input, (id) => names.get(id) ?? oldNames.get(id));
-
-    if (input.isPreferred) {
-      await db.synthesisRoute.updateMany({
-        where: { productId: existing.productId, deletedAt: null, id: { not: routeId } },
-        data: { isPreferred: false },
+    return db.$transaction(async (tx) => {
+      await lockRouteGraph(tx);
+      const existing = await tx.synthesisRoute.findFirst({
+        where: { id: routeId, deletedAt: null },
+        include: { ...ROUTE_INCLUDE, product: true },
       });
-    }
-    const updated = await db.synthesisRoute.update({
-      where: { id: routeId },
-      data: {
-        name: input.name,
-        isPreferred: input.isPreferred,
-        reviewStatus: REVIEW_TO_DB[input.reviewStatus],
-        notes: input.notes || null,
-        // Replace wholesale in one statement — no window with a half-written route.
-        inputs: { deleteMany: {}, create: toInputRows(input.inputs) },
-      },
-      include: ROUTE_INCLUDE,
-    });
+      if (!existing || existing.product?.deletedAt) return null;
 
-    await prismaRepo.recordAudit({
-      action: 'UPDATE',
-      entity: 'product',
-      entityId: existing.productId,
-      entityLabel: existing.product.name,
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} updated synthesis route “${input.name}” on ${existing.product.name}`,
-      changes,
+      const names = await activeNames(tx, input.inputs.map((i) => i.productId));
+      assertRouteWritable({
+        outputId: existing.productId,
+        input,
+        edges: await loadEdges(routeId, tx),
+        activeProductName: (id) => names.get(id),
+      });
+
+      // Old inputs' names come from the include; new ones from the lookup above.
+      const oldNames = new Map<string, string>(
+        existing.inputs.filter((i: any) => i.product).map((i: any) => [i.product.id, i.product.name]),
+      );
+      const changes = routeChanges(mapRoute(existing), input, (id) => names.get(id) ?? oldNames.get(id));
+
+      if (input.isPreferred) {
+        await tx.synthesisRoute.updateMany({
+          where: { productId: existing.productId, deletedAt: null, id: { not: routeId } },
+          data: { isPreferred: false },
+        });
+      }
+      const updated = await tx.synthesisRoute.update({
+        where: { id: routeId },
+        data: {
+          name: input.name,
+          isPreferred: input.isPreferred,
+          reviewStatus: REVIEW_TO_DB[input.reviewStatus],
+          notes: input.notes || null,
+          // Replace wholesale in one statement — no window with a half-written route.
+          inputs: { deleteMany: {}, create: toInputRows(input.inputs) },
+        },
+        include: ROUTE_INCLUDE,
+      });
+
+      await writeAudit(tx, {
+        action: 'UPDATE',
+        entity: 'product',
+        entityId: existing.productId,
+        entityLabel: existing.product.name,
+        actorId: actor.id,
+        actorName: actor.name,
+        summary: `${actor.name} updated synthesis route “${input.name}” on ${existing.product.name}`,
+        changes,
+      });
+      return mapRouteView(updated);
     });
-    return mapRouteView(updated);
   },
 
   async deleteRoute(routeId: string, actor: Actor): Promise<boolean> {
     const db = client();
-    const existing = await db.synthesisRoute.findFirst({ where: { id: routeId, deletedAt: null }, include: { product: true } });
-    if (!existing) return false;
-    await db.synthesisRoute.update({ where: { id: routeId }, data: { deletedAt: new Date(), isPreferred: false } });
+    return db.$transaction(async (tx) => {
+      const existing = await tx.synthesisRoute.findFirst({
+        where: { id: routeId, deletedAt: null },
+        include: { product: true },
+      });
+      if (!existing) return false;
+      await tx.synthesisRoute.update({
+        where: { id: routeId },
+        data: { deletedAt: new Date(), isPreferred: false },
+      });
 
-    await prismaRepo.recordAudit({
-      action: 'DELETE',
-      entity: 'product',
-      entityId: existing.productId,
-      entityLabel: existing.product?.name ?? 'Unknown product',
-      actorId: actor.id,
-      actorName: actor.name,
-      summary: `${actor.name} removed synthesis route “${existing.name}” from ${existing.product?.name ?? 'a product'}`,
+      await writeAudit(tx, {
+        action: 'DELETE',
+        entity: 'product',
+        entityId: existing.productId,
+        entityLabel: existing.product?.name ?? 'Unknown product',
+        actorId: actor.id,
+        actorName: actor.name,
+        summary: `${actor.name} removed synthesis route “${existing.name}” from ${existing.product?.name ?? 'a product'}`,
+      });
+      return true;
     });
-    return true;
   },
 
   async structureSearch(query: StructureQuery): Promise<StructureSearchResult> {
-    // Facet filters run in SQL via listProducts; RDKit ranks the filtered set.
-    return runStructureSearch(query, (q) => prismaRepo.listProducts(q));
+    // Facet filters run in SQL; every candidate is loaded once, and the engine's
+    // paging loop then sees a single page.
+    return runStructureSearch(query, async (filters) => {
+      const rows = (await productRowsFor(filters)).sort(bySlug);
+      return { rows, total: rows.length, page: 1, pageSize: Math.max(1, rows.length), pageCount: 1 };
+    });
   },
 
   async search(q: string, opts): Promise<SearchHit[]> {
@@ -897,14 +1269,27 @@ export const prismaRepo: Repository = {
     const hits: SearchHit[] = [];
 
     if (types.includes('product')) {
-      const rows = await db.product.findMany({ where: { deletedAt: null }, include: PRODUCT_INCLUDE });
-      for (const row of rows.map(mapProduct)) {
+      // Only the columns the match and the hit need.
+      const rows = await db.product.findMany({
+        where: { deletedAt: null },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          casNumber: true,
+          synonyms: true,
+          molecularFormula: true,
+          application: { select: { name: true } },
+        },
+      });
+      for (const row of rows.sort(bySlug)) {
+        const applicationName: string = row.application?.name ?? 'Unknown';
         const m = bestMatch(query, [
           { name: 'Product name', value: row.name, weight: 1 },
           { name: 'CAS number', value: row.casNumber, weight: 1, cas: true },
           { name: 'Synonym', value: row.synonyms.join(' | '), weight: 0.85 },
-          { name: 'Formula', value: row.molecularFormula, weight: 0.7 },
-          { name: 'Application', value: row.applicationName, weight: 0.5 },
+          { name: 'Formula', value: row.molecularFormula ?? undefined, weight: 0.7 },
+          { name: 'Application', value: applicationName, weight: 0.5 },
         ]);
         if (m.score > 0) {
           hits.push({
@@ -912,7 +1297,7 @@ export const prismaRepo: Repository = {
             id: row.id,
             slug: row.slug,
             title: row.name,
-            subtitle: `${row.casNumber} · ${row.applicationName}`,
+            subtitle: `${row.casNumber} · ${applicationName}`,
             matchedField: m.field,
             matchedValue: m.value,
             score: m.score * 1.1,
@@ -923,12 +1308,23 @@ export const prismaRepo: Repository = {
     }
 
     if (types.includes('company')) {
-      const rows = await db.company.findMany({ where: { deletedAt: null }, include: COMPANY_INCLUDE });
-      for (const row of rows.map(mapCompany)) {
+      const rows = await db.company.findMany({
+        where: { deletedAt: null },
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          strength: true,
+          chemicalStaff: true,
+          location: { select: { name: true } },
+        },
+      });
+      for (const row of rows.sort(bySlug)) {
+        const locationName: string = row.location?.name ?? 'Unknown';
         const m = bestMatch(query, [
           { name: 'Company name', value: row.name, weight: 1 },
-          { name: 'Location', value: row.locationName, weight: 0.7 },
-          { name: 'Strength', value: row.strength, weight: 0.6 },
+          { name: 'Location', value: locationName, weight: 0.7 },
+          { name: 'Strength', value: row.strength ?? undefined, weight: 0.6 },
         ]);
         if (m.score > 0) {
           hits.push({
@@ -936,7 +1332,7 @@ export const prismaRepo: Repository = {
             id: row.id,
             slug: row.slug,
             title: row.name,
-            subtitle: `${row.locationName} · ${row.chemicalStaff} chemical staff`,
+            subtitle: `${locationName} · ${row.chemicalStaff} chemical staff`,
             matchedField: m.field,
             matchedValue: m.value,
             score: m.score,
@@ -989,102 +1385,102 @@ export const prismaRepo: Repository = {
 
   async dashboard(): Promise<DashboardMetrics> {
     const db = client();
-
-    const [products, companies, links, activity] = await Promise.all([
-      db.product.findMany({ where: { deletedAt: null }, include: PRODUCT_INCLUDE }),
-      db.company.findMany({ where: { deletedAt: null }, include: COMPANY_INCLUDE }),
-      db.productCompany.findMany(),
-      db.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: 8 }),
+    // Narrow selects: the metrics need columns and counts, not whole entity graphs.
+    const [products, companies, links, equipment, activity] = await Promise.all([
+      db.product.findMany({
+        where: { deletedAt: null },
+        select: { id: true, slug: true, status: true, applicationId: true, categoryId: true, createdAt: true },
+      }),
+      db.company.findMany({
+        where: { deletedAt: null },
+        select: { id: true, slug: true, name: true, locationId: true, createdAt: true },
+      }),
+      db.productCompany.findMany({
+        where: { product: { deletedAt: null }, company: { deletedAt: null } },
+        select: { productId: true, companyId: true },
+      }),
+      db.companyEquipment.findMany({
+        where: { available: true, company: { deletedAt: null } },
+        select: { companyId: true, available: true, equipment: { select: { key: true } } },
+      }),
+      db.auditLog.findMany({ orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 20 }),
     ]);
 
-    const productRows = products.map(mapProductRow);
-    const companyRows = companies.map(mapCompanyRow);
-
-    const tally = <T>(items: T[], key: (t: T) => string | undefined) => {
-      const map = new Map<string, number>();
-      for (const item of items) {
-        const k = key(item);
-        if (k) map.set(k, (map.get(k) ?? 0) + 1);
-      }
-      return map;
-    };
-
-    const byApplicationMap = tally(productRows, (p) => p.applicationName);
-    const byStatusMap = tally(productRows, (p) => p.status);
-    const byCityMap = tally(companyRows, (c) => c.locationName);
-    const byCategoryMap = tally(productRows, (p) => p.categoryName);
-    const linksByCompany = tally(links, (l: any) => l.companyId);
-
-    const buckets = (map: Map<string, number>): CountBucket[] =>
-      Array.from(map, ([label, value]) => ({ key: label, label, value })).sort((a, b) => b.value - a.value);
-
-    const equipmentRows = await db.companyEquipment.findMany({
-      where: { available: true },
-      include: { equipment: true },
+    const metricProducts = products.map(metricProduct);
+    const recentIds = recentProductIds(metricProducts);
+    const recentRows: any[] = recentIds.length
+      ? await db.product.findMany({ where: { id: { in: recentIds } }, include: PRODUCT_INCLUDE })
+      : [];
+    const byId = new Map(recentRows.map((r: any) => [r.id, r]));
+    const recentProducts = recentIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [mapProductRow(row)] : [];
     });
-    const equipmentAvailability = EQUIPMENT_MASTER.map((eq) => ({
-      key: eq.key,
-      label: eq.name,
-      value: equipmentRows.filter((e: any) => e.equipment?.key === eq.key).length,
-    })).sort((a, b) => b.value - a.value);
 
-    const now = new Date();
-    const monthlyAdditions: Array<{ month: string; products: number; companies: number }> = [];
-    for (let i = 11; i >= 0; i -= 1) {
-      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
-      monthlyAdditions.push({
-        month: d.toLocaleDateString('en-GB', { month: 'short', timeZone: 'UTC' }),
-        products: productRows.filter((p) => p.createdAt.startsWith(key)).length,
-        companies: companyRows.filter((c) => c.createdAt.startsWith(key)).length,
-      });
-    }
-
-    const thirtyDaysAgo = new Date(now.getTime() - 30 * 86_400_000).toISOString();
-
-    return {
-      totalProducts: productRows.length,
-      commercialProducts: byStatusMap.get('Commercial') ?? 0,
-      developmentProducts: byStatusMap.get('Development') ?? 0,
-      pilotProducts: byStatusMap.get('Pilot') ?? 0,
-      totalCompanies: companyRows.length,
-      totalLocations: byCityMap.size,
-      totalApplications: byApplicationMap.size,
-      totalLinks: links.length,
-      avgCompaniesPerProduct: productRows.length ? Number((links.length / productRows.length).toFixed(1)) : 0,
-      productsAddedLast30d: productRows.filter((p) => p.createdAt >= thirtyDaysAgo).length,
-      byApplication: buckets(byApplicationMap),
-      byStatus: buckets(byStatusMap),
-      byCity: buckets(byCityMap),
-      byCategory: buckets(byCategoryMap),
-      topCompanies: companyRows
-        .map((c) => ({ key: c.id, label: c.name, value: linksByCompany.get(c.id) ?? 0 }))
-        .sort((a, b) => b.value - a.value)
-        .slice(0, 8),
-      equipmentAvailability,
-      monthlyAdditions,
-      recentProducts: [...productRows].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6),
-      recentActivity: activity.map(mapAudit),
-    };
+    return buildDashboard({
+      products: metricProducts,
+      companies: companies.map(metricCompany),
+      links: links.map((l: any) => ({ productId: l.productId, companyId: l.companyId })),
+      equipment: equipment.map(metricEquipment),
+      recentProducts,
+      auditLogs: activity.map(mapAudit),
+    });
   },
 
   async equipmentCoverage() {
     const db = client();
-    const [total, rows] = await Promise.all([
-      db.company.count({ where: { deletedAt: null } }),
-      db.companyEquipment.findMany({ where: { available: true }, include: { equipment: true } }),
+    const [companies, equipment] = await Promise.all([
+      db.company.findMany({
+        where: { deletedAt: null },
+        select: { id: true, slug: true, name: true, locationId: true, createdAt: true },
+      }),
+      db.companyEquipment.findMany({
+        where: { available: true, company: { deletedAt: null } },
+        select: { companyId: true, available: true, equipment: { select: { key: true } } },
+      }),
     ]);
+    return buildEquipmentCoverage(companies.map(metricCompany), equipment.map(metricEquipment));
+  },
 
-    const denominator = total || 1;
-    return EQUIPMENT_MASTER.map((eq) => {
-      const count = rows.filter((r: any) => r.equipment?.key === eq.key).length;
-      return { key: eq.key, name: eq.name, companies: count, pct: Math.round((count / denominator) * 100) };
-    }).sort((a, b) => b.companies - a.companies);
+  async catalogueCounts() {
+    const db = client();
+    const [products, companies] = await Promise.all([
+      db.product.count({ where: { deletedAt: null } }),
+      db.company.count({ where: { deletedAt: null } }),
+    ]);
+    return { products, companies };
   },
 
   async listAuditLogs(limit = 50): Promise<AuditLog[]> {
-    const rows = await client().auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: limit });
+    const rows = await client().auditLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: limit,
+    });
     return rows.map(mapAudit);
+  },
+
+  async pageAuditLogs({ page, pageSize, entityId }): Promise<Paginated<AuditLog>> {
+    const db = client();
+    const where = entityId ? { entityId } : {};
+    const total = await db.auditLog.count({ where });
+    const bounds = pageWindow(page, pageSize);
+    // A page past the end is empty, with the real total; no query is needed for it.
+    const rows: any[] =
+      bounds.skip >= total
+        ? []
+        : await db.auditLog.findMany({
+            where,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            skip: bounds.skip,
+            take: bounds.pageSize,
+          });
+    return {
+      rows: rows.map(mapAudit),
+      total,
+      page: bounds.page,
+      pageSize: bounds.pageSize,
+      pageCount: pageCountFor(total, bounds.pageSize),
+    };
   },
 
   async listEntityAuditLogs(entityId: string, limit = 25): Promise<AuditLog[]> {
@@ -1097,6 +1493,7 @@ export const prismaRepo: Repository = {
   },
 
   async listDocuments(scope): Promise<DocumentRecord[]> {
+    if (!scope.productId && !scope.companyId) return [];
     const where = scope.productId ? { productId: scope.productId } : { companyId: scope.companyId };
     const rows = await client().document.findMany({
       where,
@@ -1122,9 +1519,8 @@ export const prismaRepo: Repository = {
     const rows = await client().user.findMany({
       where: { deletedAt: null },
       include: { role: true },
-      orderBy: { name: 'asc' },
     });
-    return rows.map(mapUser);
+    return rows.map(mapUser).sort((a, b) => compareValues(a.name, b.name));
   },
 
   async getUserByEmail(email: string): Promise<User | null> {
@@ -1136,36 +1532,22 @@ export const prismaRepo: Repository = {
   },
 
   async recordAudit(entry): Promise<AuditLog> {
-    const row = await client().auditLog.create({
-      data: {
-        action: entry.action,
-        entity: entry.entity,
-        entityId: entry.entityId,
-        entityLabel: entry.entityLabel,
-        actorId: entry.actorId === 'system' ? null : entry.actorId,
-        actorName: entry.actorName,
-        summary: entry.summary,
-        changes: entry.changes ?? undefined,
-      },
-    });
-    return mapAudit(row);
+    return writeAudit(client(), entry);
   },
 
   async allCompanies(): Promise<Company[]> {
     const rows = await client().company.findMany({
       where: { deletedAt: null },
-      include: COMPANY_INCLUDE,
-      orderBy: { name: 'asc' },
+      include: { location: true },
     });
-    return rows.map(mapCompany);
+    return rows.map(mapCompany).sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b));
   },
 
   async allProducts(): Promise<Product[]> {
     const rows = await client().product.findMany({
       where: { deletedAt: null },
-      include: PRODUCT_INCLUDE,
-      orderBy: { name: 'asc' },
+      include: { application: true, category: true },
     });
-    return rows.map(mapProduct);
+    return rows.map(mapProduct).sort((a, b) => compareValues(a.name, b.name) || bySlug(a, b));
   },
 };

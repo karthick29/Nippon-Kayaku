@@ -1,6 +1,6 @@
 import 'server-only';
 import { cookies } from 'next/headers';
-import { SignJWT, jwtVerify } from 'jose';
+import { SignJWT, jwtVerify, type JWTPayload } from 'jose';
 import type { Permission, Role, User } from '@/lib/types';
 import { can, ForbiddenError } from './rbac';
 import { repo } from './repo';
@@ -17,10 +17,60 @@ import { repo } from './repo';
 
 const COOKIE_NAME = 'astra.session';
 const MAX_AGE_SECONDS = 60 * 60 * 8; // one working day
+const MIN_SECRET_BYTES = 32;
+const INVALID_CREDENTIALS = 'Email or password is incorrect.';
 
+type AuthGlobals = typeof globalThis & {
+  __astraDevSessionKey?: Uint8Array;
+  __astraRevokedSessions?: Map<string, number>;
+};
+
+/**
+ * The HS256 key that signs session cookies (decision D1). No public constant
+ * is ever used as a key.
+ *  - AUTH_SECRET set: used as given. Shorter than 32 bytes is refused.
+ *  - AUTH_SECRET unset in development: a random key, made once per server
+ *    process and kept on globalThis so hot reloads keep sessions. Restarting
+ *    the server signs everyone out.
+ *  - AUTH_SECRET unset in production: throws, so sign-in and session checks
+ *    fail closed with a clear message in the server log.
+ */
 function secret(): Uint8Array {
-  const value = process.env.AUTH_SECRET ?? 'astra-development-secret-change-me-in-production';
-  return new TextEncoder().encode(value.padEnd(32, '0'));
+  const configured = process.env.AUTH_SECRET ?? '';
+  if (configured !== '') {
+    const key = new TextEncoder().encode(configured);
+    if (key.byteLength < MIN_SECRET_BYTES) {
+      throw new Error(`AUTH_SECRET must be at least ${MIN_SECRET_BYTES} bytes. Generate one with: openssl rand -base64 32`);
+    }
+    return key;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('AUTH_SECRET is not set, so sessions cannot be signed or verified. Generate one with: openssl rand -base64 32');
+  }
+  const globals = globalThis as AuthGlobals;
+  globals.__astraDevSessionKey ??= crypto.getRandomValues(new Uint8Array(32));
+  return globals.__astraDevSessionKey;
+}
+
+/*
+ * Sign-out revocation. Process-local, like the in-memory store: a revoked
+ * session id is refused until its token would have expired anyway.
+ */
+function revocations(): Map<string, number> {
+  const globals = globalThis as AuthGlobals;
+  globals.__astraRevokedSessions ??= new Map();
+  return globals.__astraRevokedSessions;
+}
+
+function revoke(sessionId: string, expiresAtSeconds: number): void {
+  const map = revocations();
+  const now = Date.now() / 1000;
+  for (const [id, expiry] of map) if (expiry <= now) map.delete(id);
+  map.set(sessionId, expiresAtSeconds);
+}
+
+function isRevoked(sessionId: string): boolean {
+  return revocations().has(sessionId);
 }
 
 export interface Session {
@@ -40,23 +90,26 @@ export async function auth(): Promise<Session | null> {
   const token = jar.get(COOKIE_NAME)?.value;
   if (!token) return null;
 
+  // Outside the try: a missing AUTH_SECRET in production is a server error, not a silent sign-out.
+  const key = secret();
+  let claims: JWTPayload;
   try {
-    const { payload } = await jwtVerify(token, secret(), { algorithms: ['HS256'] });
-    if (!payload.sub || !payload.role) return null;
-
-    return {
-      user: {
-        id: payload.sub,
-        name: String(payload.name ?? ''),
-        email: String(payload.email ?? ''),
-        role: payload.role as Role,
-        title: payload.title ? String(payload.title) : undefined,
-      },
-      expires: new Date((payload.exp ?? 0) * 1000).toISOString(),
-    };
+    ({ payload: claims } = await jwtVerify(token, key, { algorithms: ['HS256'] }));
   } catch {
     return null; // tampered, expired, or signed with a rotated secret
   }
+  if (!claims.sub || !claims.jti || isRevoked(claims.jti)) return null;
+
+  // The token records who signed in; the directory decides what that person may do now. A user who
+  // was deactivated, removed or re-roled since sign-in loses access (or gets the new role) at once,
+  // not when the cookie expires.
+  const user = await repo.getUserByEmail(String(claims.email ?? ''));
+  if (!user || !user.active || user.id !== claims.sub) return null;
+
+  return {
+    user: { id: user.id, name: user.name, email: user.email, role: user.role, title: user.title },
+    expires: new Date((claims.exp ?? 0) * 1000).toISOString(),
+  };
 }
 
 /**
@@ -73,13 +126,17 @@ export async function signIn(email: string, password: string): Promise<{ ok: tru
     return { ok: false, error: 'Enter your email and password.' };
   }
 
+  // Unknown and deactivated accounts get the same answer, so the form cannot be used to find out which
+  // addresses have accounts. The real reason goes to the server log only.
   const user = await repo.getUserByEmail(email);
-  if (!user) return { ok: false, error: 'No account matches that email address.' };
-  if (!user.active) return { ok: false, error: 'This account has been deactivated. Contact an administrator.' };
+  if (!user || !user.active) {
+    console.info(`[astra:auth] sign-in refused: ${user ? 'account deactivated' : 'no matching account'}`);
+    return { ok: false, error: INVALID_CREDENTIALS };
+  }
 
   // ── DEMO CREDENTIAL CHECK — replace with a password hash comparison ──
   // e.g. `if (!(await argon2.verify(user.passwordHash, password))) return { ok: false, ... }`
-  if (password.length < 4) return { ok: false, error: 'Incorrect password.' };
+  if (password.length < 4) return { ok: false, error: INVALID_CREDENTIALS };
   // ─────────────────────────────────────────────────────────────────────
 
   await createSession(user);
@@ -98,14 +155,11 @@ export async function signIn(email: string, password: string): Promise<{ ok: tru
 }
 
 export async function createSession(user: User): Promise<void> {
-  const token = await new SignJWT({
-    name: user.name,
-    email: user.email,
-    role: user.role,
-    title: user.title,
-  })
+  // Identity only. Role, name and active state are read from the directory on every auth() call.
+  const token = await new SignJWT({ email: user.email })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(user.id)
+    .setJti(crypto.randomUUID())
     .setIssuedAt()
     .setExpirationTime(`${MAX_AGE_SECONDS}s`)
     .sign(secret());
@@ -122,6 +176,17 @@ export async function createSession(user: User): Promise<void> {
 
 export async function signOut(): Promise<void> {
   const jar = await cookies();
+  const token = jar.get(COOKIE_NAME)?.value;
+  if (token) {
+    // Revoke the session itself, not just the browser's copy, so a copied cookie stops working too.
+    // Best effort: a cookie that does not verify (or no key in production) has nothing to revoke.
+    try {
+      const { payload } = await jwtVerify(token, secret(), { algorithms: ['HS256'] });
+      if (payload.jti) revoke(payload.jti, payload.exp ?? 0);
+    } catch {
+      // nothing to revoke
+    }
+  }
   jar.delete(COOKIE_NAME);
 }
 

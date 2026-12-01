@@ -17,8 +17,10 @@ import {
   Sun,
   Tags,
 } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { PRODUCT_NAME } from '@/lib/brand';
 import type { SearchHit } from '@/lib/types';
 import { useTheme } from './ThemeProvider';
 import { useRecentSearches } from './useRecentSearches';
@@ -77,33 +79,46 @@ const HIT_ICON: Record<SearchHit['type'], ReactNode> = {
   location: <MapPin size={14} />,
 };
 
+/** One search response, tagged with the trimmed query it answers. */
+type SearchResult =
+  | { query: string; status: 'ok'; hits: SearchHit[] }
+  | { query: string; status: 'unauthorized' }
+  | { query: string; status: 'failed' };
+
 export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const router = useRouter();
   const { theme, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
-  const [hits, setHits] = useState<SearchHit[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<SearchResult | null>(null);
   const { recents, addRecent } = useRecentSearches();
 
-  // Debounced unified search. AbortController drops stale responses so a
-  // slow early request cannot overwrite a fast later one.
+  const trimmed = query.trim();
+  const searching = trimmed.length >= 2;
+  // A response counts only for the query it answers, so hits for an earlier query are never shown
+  // or selectable. While the answer to the current query is pending, the list stays empty.
+  const current = searching && result?.query === trimmed ? result : null;
+  const loading = searching && current === null;
+  const hits = current?.status === 'ok' ? current.hits : [];
+
+  // Debounced unified search. Each request is aborted when the query changes, so a slow earlier
+  // response cannot overwrite a later one, and an aborted request never sets state.
   useEffect(() => {
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setHits([]);
-      setLoading(false);
-      return;
-    }
+    const term = query.trim();
+    if (term.length < 2) return;
 
     const controller = new AbortController();
-    setLoading(true);
-
     const timer = setTimeout(() => {
-      fetch(`/api/search?q=${encodeURIComponent(trimmed)}&limit=12`, { signal: controller.signal })
-        .then((r) => (r.ok ? r.json() : { data: [] }))
-        .then((body: { data?: SearchHit[] }) => setHits(body.data ?? []))
-        .catch(() => undefined)
-        .finally(() => setLoading(false));
+      fetch(`/api/search?q=${encodeURIComponent(term)}&limit=12`, { signal: controller.signal })
+        .then(async (response): Promise<SearchResult> => {
+          if (response.status === 401) return { query: term, status: 'unauthorized' };
+          if (!response.ok) return { query: term, status: 'failed' };
+          const body = (await response.json()) as { data?: SearchHit[] };
+          return { query: term, status: 'ok', hits: body.data ?? [] };
+        })
+        .catch((): SearchResult | null => (controller.signal.aborted ? null : { query: term, status: 'failed' }))
+        .then((next) => {
+          if (next && !controller.signal.aborted) setResult(next);
+        });
     }, 140);
 
     return () => {
@@ -116,7 +131,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
   useEffect(() => {
     if (!open) {
       setQuery('');
-      setHits([]);
+      setResult(null);
     }
   }, [open]);
 
@@ -155,15 +170,27 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
             </div>
 
             <Command.List className="astra-cmdk__list">
-              {query.trim().length >= 2 && !loading && hits.length === 0 && (
+              {/* cmdk forces role="presentation" on Empty, so the alert role sits on an inner element. */}
+              {current?.status === 'unauthorized' && (
                 <Command.Empty className="astra-cmdk__empty">
-                  No matches for “{query.trim()}”. Try a CAS number, a product name, or a company.
+                  <span role="alert">
+                    Your session has ended. <Link href="/sign-in">Sign in again</Link> to search.
+                  </span>
+                </Command.Empty>
+              )}
+              {current?.status === 'failed' && (
+                <Command.Empty className="astra-cmdk__empty">
+                  <span role="alert">Search is unavailable right now. Try again in a moment.</span>
+                </Command.Empty>
+              )}
+              {current?.status === 'ok' && hits.length === 0 && (
+                <Command.Empty className="astra-cmdk__empty">
+                  No matches for “{trimmed}”. Try a CAS number, a product name, or a company.
                 </Command.Empty>
               )}
 
               {hits.length > 0 && (
                 <Command.Group heading="Results" className="astra-cmdk__group">
-                  <div className="astra-cmdk__group-heading">Results</div>
                   {hits.map((hit) => (
                     <Command.Item
                       key={`${hit.type}-${hit.id}`}
@@ -185,9 +212,8 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 </Command.Group>
               )}
 
-              {query.trim().length < 2 && recents.length > 0 && (
+              {!searching && recents.length > 0 && (
                 <Command.Group heading="Recent searches">
-                  <div className="astra-cmdk__group-heading">Recent searches</div>
                   {recents.slice(0, 4).map((term) => (
                     <Command.Item
                       key={`recent-${term}`}
@@ -206,10 +232,9 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                 </Command.Group>
               )}
 
-              {query.trim().length < 2 && (
+              {!searching && (
                 <>
                   <Command.Group heading="Go to">
-                    <div className="astra-cmdk__group-heading">Go to</div>
                     {staticCommands.NAVIGATION.map((c) => (
                       <Command.Item
                         key={c.id}
@@ -231,7 +256,6 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
                   </Command.Group>
 
                   <Command.Group heading="Actions">
-                    <div className="astra-cmdk__group-heading">Actions</div>
                     {staticCommands.ACTIONS.map((c) => (
                       <Command.Item
                         key={c.id}
@@ -269,7 +293,7 @@ export function CommandPalette({ open, onOpenChange }: { open: boolean; onOpenCh
               <span className="astra-kbd">↵</span> open
               <span className="astra-kbd">esc</span> close
               <span style={{ marginLeft: 'auto' }}>
-                {query.trim().length >= 2 ? `${hits.length} results` : 'ASTRA'}
+                {current?.status === 'ok' ? `${hits.length} ${hits.length === 1 ? 'result' : 'results'}` : PRODUCT_NAME}
               </span>
             </div>
           </Command>

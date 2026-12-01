@@ -5,6 +5,7 @@ import type {
   DocumentRecord,
   Product,
   ProductCompany,
+  ProductStatus,
   SynthesisRoute,
   User,
 } from '@/lib/types';
@@ -43,7 +44,7 @@ export const USERS: User[] = [
   {
     id: 'usr-001',
     name: 'Ananya Iyer',
-    email: 'ananya.iyer@nipponkayaku.example.com',
+    email: 'ananya.iyer@acmechem.example.com',
     role: 'ADMIN',
     title: 'Head of Business Development',
     active: true,
@@ -53,7 +54,7 @@ export const USERS: User[] = [
   {
     id: 'usr-002',
     name: 'Rahul Menon',
-    email: 'rahul.menon@nipponkayaku.example.com',
+    email: 'rahul.menon@acmechem.example.com',
     role: 'MANAGER',
     title: 'Sourcing Manager — Pharma',
     active: true,
@@ -63,7 +64,7 @@ export const USERS: User[] = [
   {
     id: 'usr-003',
     name: 'Priya Sharma',
-    email: 'priya.sharma@nipponkayaku.example.com',
+    email: 'priya.sharma@acmechem.example.com',
     role: 'ANALYST',
     title: 'Technical Analyst',
     active: true,
@@ -73,7 +74,7 @@ export const USERS: User[] = [
   {
     id: 'usr-004',
     name: 'Kenji Tanaka',
-    email: 'kenji.tanaka@nipponkayaku.example.com',
+    email: 'kenji.tanaka@acmechem.example.com',
     role: 'MANAGER',
     title: 'Global Category Lead',
     active: true,
@@ -83,7 +84,7 @@ export const USERS: User[] = [
   {
     id: 'usr-005',
     name: 'Divya Krishnan',
-    email: 'divya.krishnan@nipponkayaku.example.com',
+    email: 'divya.krishnan@acmechem.example.com',
     role: 'ANALYST',
     title: 'Market Intelligence',
     active: true,
@@ -93,7 +94,7 @@ export const USERS: User[] = [
   {
     id: 'usr-006',
     name: 'Arjun Nair',
-    email: 'arjun.nair@nipponkayaku.example.com',
+    email: 'arjun.nair@acmechem.example.com',
     role: 'VIEWER',
     title: 'Commercial Associate',
     active: true,
@@ -103,7 +104,7 @@ export const USERS: User[] = [
   {
     id: 'usr-007',
     name: 'Meera Raghavan',
-    email: 'meera.raghavan@nipponkayaku.example.com',
+    email: 'meera.raghavan@acmechem.example.com',
     role: 'VIEWER',
     title: 'Regulatory Affairs',
     active: false,
@@ -241,6 +242,11 @@ function buildLinks(products: Product[], companies: Company[]): ProductCompany[]
 
 /* ── Audit / activity log ───────────────────────────────────────── */
 
+/** The status a product is recorded as moving from. Never its current status, so every entry shows a real change. */
+function priorStatus(current: ProductStatus): ProductStatus {
+  return current === 'Development' ? 'Pilot' : 'Development';
+}
+
 function buildAuditLogs(products: Product[], companies: Company[]): AuditLog[] {
   const logs: AuditLog[] = [];
   const rand = rng(77104);
@@ -277,7 +283,7 @@ function buildAuditLogs(products: Product[], companies: Company[]): AuditLog[] {
       summary: `${actor.name} ${t.verb} ${label}`,
       changes:
         t.action === 'UPDATE' && isProduct
-          ? { status: { from: 'Development', to: (target as Product).status } }
+          ? { status: { from: priorStatus((target as Product).status), to: (target as Product).status } }
           : undefined,
       createdAt: createdAt.toISOString(),
     });

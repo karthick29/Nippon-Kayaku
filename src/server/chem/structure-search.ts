@@ -33,7 +33,6 @@ const MAX_QUERY_ATOMS = 150;
 const FINGERPRINT_CACHE_LIMIT = 50_000;
 
 declare global {
-  // eslint-disable-next-line no-var
   var __astraFingerprints: Map<string, Uint8Array> | undefined;
 }
 
@@ -45,25 +44,30 @@ function invalidQuery(message: string): never {
 }
 
 export async function runStructureSearch(query: StructureQuery, listProducts: ListProducts): Promise<StructureSearchResult> {
-  try {
-    return await searchProducts(query, listProducts);
-  } catch (error) {
-    // A WASM trap (e.g. a pathological query) must not poison the shared module or surface as a 500.
-    if (recoverFromTrap(error)) invalidQuery('This structure is too complex to search for');
-    throw error;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await searchProducts(query, listProducts);
+    } catch (error) {
+      // A WASM trap must not surface as a 500 or poison the shared module. The trap may be this query's own, or another
+      // request's: that request can discard the module while this one awaits the database. A fresh module gets one more
+      // attempt; a query that traps twice is too complex.
+      if (!recoverFromTrap(error)) throw error;
+      if (attempt >= 2) invalidQuery('This structure is too complex to search for');
+    }
   }
 }
 
 async function searchProducts(query: StructureQuery, listProducts: ListProducts): Promise<StructureSearchResult> {
-  const rdkit = await loadRDKit();
   const text = query.query.trim();
   if (!text || text.length > MAX_STRUCTURE_LENGTH) invalidQuery('Enter a structure to search for');
 
+  // Candidates first. RDKit is loaded and used with no await in between, so no other request can discard the module under this one.
+  const inScope = await allProducts(listProducts, query.filters ?? {});
+  const candidates = inScope.filter((p) => p.smiles);
+  const rdkit = await loadRDKit();
+
   const { mol: queryMol, interpretedAs } = parseQuery(rdkit, text, query.mode);
   try {
-    const inScope = await allProducts(listProducts, query.filters ?? {});
-    const candidates = inScope.filter((p) => p.smiles);
-
     let hits: StructureHit[];
     if (query.mode === 'exact') hits = exactHits(rdkit, queryMol, candidates);
     else if (query.mode === 'similarity') hits = similarityHits(rdkit, queryMol, candidates, query.threshold ?? 0.5);
@@ -82,7 +86,11 @@ async function searchProducts(query: StructureQuery, listProducts: ListProducts)
       withoutStructure: inScope.length - candidates.length,
     };
   } finally {
-    queryMol.delete();
+    try {
+      queryMol.delete();
+    } catch {
+      /* the module was just discarded; there is nothing left to free */
+    }
   }
 }
 
@@ -98,7 +106,13 @@ async function searchProducts(query: StructureQuery, listProducts: ListProducts)
  * a query drawing is of that kind. `checkStructure` applies the same order.
  */
 function parseQuery(rdkit: RDKitModule, text: string, mode: StructureQuery['mode']): { mol: Mol; interpretedAs: 'SMILES' | 'SMARTS' } {
-  const asSmiles = mode === 'substructure' && hasSmartsSyntax(text) ? null : rdkit.get_mol(text);
+  // SMARTS-only syntax is checked before any SMILES read: RDKit's SMILES reader accepts some of it (`C~C` as two radical
+  // carbons). Exact and similarity search take molecules, so SMARTS text is refused there, with the same 422 on `q`.
+  const smarts = hasSmartsSyntax(text);
+  if (smarts && mode !== 'substructure') {
+    invalidQuery('This is a SMARTS pattern. Exact search takes SMILES; use substructure search for patterns.');
+  }
+  const asSmiles = smarts ? null : rdkit.get_mol(text);
   if (asSmiles?.is_valid() && asSmiles.get_num_atoms(true) > 0) {
     if (asSmiles.get_num_atoms(true) > MAX_QUERY_ATOMS) {
       asSmiles.delete();

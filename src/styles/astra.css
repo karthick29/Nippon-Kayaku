@@ -50,7 +50,7 @@
   overflow: hidden;
 }
 .astra-sidebar__tagline {
-  font-size: 9.5px;
+  font-size: var(--vbds-micro-size);
   font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -68,7 +68,7 @@
 }
 .astra-sidebar__section {
   padding: var(--vbds-space-16) var(--vbds-space-8) var(--vbds-space-4);
-  font-size: 10px;
+  font-size: var(--vbds-micro-size);
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -126,7 +126,7 @@
   text-overflow: ellipsis;
 }
 .astra-nav-item__count {
-  font-size: 10.5px;
+  font-size: var(--vbds-micro-size);
   font-weight: 600;
   color: var(--vbds-text-tertiary);
   font-variant-numeric: tabular-nums;
@@ -248,12 +248,12 @@
   gap: 1px;
   height: 18px;
   padding: 0 5px;
-  border-radius: 5px;
+  border-radius: var(--vbds-radius-2xs);
   background: var(--vbds-surface-3);
   border: 1px solid var(--vbds-border);
   color: var(--vbds-text-secondary);
   font-family: var(--vbds-font);
-  font-size: 10.5px;
+  font-size: var(--vbds-micro-size);
   font-weight: 600;
   line-height: 1;
   flex-shrink: 0;
@@ -321,18 +321,7 @@
 .astra-grid--2 {
   grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
 }
-.astra-grid--3 {
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-}
-/* A short composition card beside a wide time series. */
-.astra-grid--1-2 {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-}
-@media (max-width: 1100px) {
-  .astra-grid--1-2 {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
+/* Three-up card rows are .astra-dash-cards--three (container-sized, orphan-free). */
 /* Columns of stacked cards keep their own height rather than stretching. */
 .astra-grid--start {
   align-items: start;
@@ -545,6 +534,11 @@
   border-color: var(--vbds-primary);
   background: var(--vbds-primary-subtle);
 }
+/* The file input inside is visually hidden; keyboard focus shows on the whole zone. */
+.astra-dropzone:focus-within {
+  border-color: var(--vbds-primary);
+  box-shadow: var(--vbds-shadow-focus);
+}
 .astra-dropzone__title {
   font-size: var(--vbds-body-size);
   font-weight: 600;
@@ -585,7 +579,8 @@
   position: fixed;
   top: 14vh;
   left: 50%;
-  transform: translateX(-50%);
+  /* Centring is a separate `translate` so the open animation (on transform) cannot undo it. */
+  translate: -50% 0;
   width: calc(100vw - 32px);
   max-width: 640px;
   background: var(--vbds-surface);
@@ -624,9 +619,10 @@
   padding: var(--vbds-space-8);
   scroll-padding-block: var(--vbds-space-8);
 }
-.astra-cmdk__group-heading {
+/* cmdk renders every group heading itself (the heading prop), so the palette styles that element. */
+.astra-cmdk [cmdk-group-heading] {
   padding: var(--vbds-space-8) var(--vbds-space-8) var(--vbds-space-4);
-  font-size: 10.5px;
+  font-size: var(--vbds-micro-size);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -648,6 +644,7 @@
 .astra-cmdk__item[data-selected='true'] {
   background: var(--vbds-primary-subtle);
   color: var(--vbds-primary);
+  box-shadow: inset 3px 0 0 var(--vbds-primary);
 }
 .astra-cmdk__item-icon {
   display: inline-flex;
@@ -826,6 +823,105 @@
   flex: 1;
   min-width: 0;
 }
+/* A small picture of the query that was searched. It keeps the table-thumbnail size (120px wide) and
+   sits between the field and the Draw button; on a phone it shrinks so the field keeps its room. */
+.astra-search-panel__preview {
+  flex: 0 0 auto;
+}
+@media (max-width: 640px) {
+  .astra-search-panel__preview .astra-structure--xs {
+    width: 88px;
+  }
+}
+
+/* Saved drawings: small pictures under the structure hint. A click opens the drawing in the editor. */
+.astra-saved {
+  margin-top: var(--vbds-space-12);
+}
+.astra-saved__title {
+  display: flex;
+  align-items: center;
+  gap: var(--vbds-space-8);
+  margin: 0 0 var(--vbds-space-8);
+  font-size: var(--vbds-caption-size);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--vbds-text-secondary);
+}
+.astra-saved__count {
+  color: var(--vbds-text-tertiary);
+}
+.astra-saved__list {
+  display: flex;
+  gap: var(--vbds-space-12);
+  margin: 0;
+  padding: 0 0 var(--vbds-space-4);
+  list-style: none;
+  overflow-x: auto;
+}
+.astra-saved__item {
+  position: relative;
+  flex: 0 0 auto;
+  width: 120px;
+}
+.astra-saved__open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--vbds-radius-sm);
+}
+.astra-saved__open:focus-visible {
+  outline: none;
+  box-shadow: var(--vbds-shadow-focus);
+}
+.astra-saved__smiles {
+  display: block;
+  margin-top: var(--vbds-space-4);
+  overflow: hidden;
+  font-family: var(--vbds-font-mono);
+  font-size: var(--vbds-caption-size);
+  color: var(--vbds-text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.astra-saved__tools {
+  position: absolute;
+  top: var(--vbds-space-4);
+  right: var(--vbds-space-4);
+  display: flex;
+  gap: var(--vbds-space-4);
+}
+.astra-saved__tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--vbds-border);
+  border-radius: var(--vbds-radius-full);
+  background: var(--vbds-surface);
+  color: var(--vbds-text-secondary);
+  cursor: pointer;
+}
+.astra-saved__tool:hover {
+  color: var(--vbds-text);
+}
+.astra-saved__tool:focus-visible {
+  outline: none;
+  box-shadow: var(--vbds-shadow-focus);
+}
+.astra-saved__error {
+  margin: var(--vbds-space-8) 0 0;
+  font-size: var(--vbds-caption-size);
+  color: var(--vbds-danger);
+}
 .astra-search-panel__modes {
   display: flex;
   margin-bottom: var(--vbds-space-12);
@@ -911,7 +1007,7 @@
 }
 .astra-facets__legend {
   padding: 0 0 var(--vbds-space-8);
-  font-size: 10.5px;
+  font-size: var(--vbds-micro-size);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -933,7 +1029,7 @@
 .astra-mark {
   background: color-mix(in srgb, var(--vbds-warning) 26%, transparent);
   color: inherit;
-  border-radius: 3px;
+  border-radius: var(--vbds-radius-2xs);
   padding: 0 1px;
   font-weight: 650;
 }
@@ -1055,7 +1151,7 @@
   height: 52px;
   border-radius: var(--vbds-radius-card);
   background: linear-gradient(140deg, var(--vbds-primary), var(--vbds-accent));
-  color: #fff;
+  color: var(--vbds-on-primary);
   flex-shrink: 0;
   box-shadow: var(--vbds-shadow-card);
 }
@@ -1270,59 +1366,453 @@
   text-overflow: ellipsis;
 }
 
-/* ── Dashboard blocks ───────────────────────────────────────────── */
-.astra-dash-search {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--vbds-primary) 5%, var(--vbds-surface)),
-    var(--vbds-surface)
-  );
+/* ── Dashboard and analytics (astra-dash-*) ─────────────────────────
+   Workspace layout: a task rail beside three question groups (see the
+   dashboard spec, concept C). Groups are sized by container queries on
+   .astra-dash-main, so the rules hold beside the sidebar and in the drawer.
+   Tokens only: no literal colours, radii or shadows. */
+.astra-dash-layout {
+  display: grid;
+  grid-template-columns: var(--astra-rail-width) minmax(0, 1fr);
+  gap: var(--vbds-space-24);
+  align-items: start;
 }
-
-.astra-recent {
-  display: flex;
-  align-items: center;
-  gap: var(--vbds-space-12);
-  padding: var(--vbds-space-12) 0;
-  text-decoration: none;
-  min-width: 0;
-  transition: opacity var(--vbds-duration) var(--vbds-ease);
-}
-.astra-recent:hover .astra-recent__title {
-  color: var(--vbds-primary);
-}
-.astra-recent__main {
-  flex: 1;
+.astra-dash-main {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: var(--vbds-space-32);
+  container-type: inline-size;
 }
-.astra-recent__title {
-  font-size: var(--vbds-body-size);
-  font-weight: 550;
+
+/* Rail: search, the tasks people start from, and the newest products. */
+.astra-dash-rail {
+  position: sticky;
+  top: calc(var(--astra-topbar-height) + var(--vbds-space-16));
+  display: flex;
+  flex-direction: column;
+  gap: var(--vbds-space-16);
+  min-width: 0;
+  padding: var(--vbds-space-16);
+  background: var(--vbds-surface);
+  border: 1px solid var(--vbds-border);
+  border-radius: var(--vbds-radius-card);
+  box-shadow: var(--vbds-shadow-card);
+}
+.astra-dash-rail__search {
+  display: flex;
+  align-items: center;
+  gap: var(--vbds-space-8);
+  min-width: 0;
+}
+.astra-dash-actions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--vbds-space-4);
+}
+.astra-dash-action {
+  display: flex;
+  align-items: center;
+  gap: var(--vbds-space-8);
+  min-height: var(--vbds-touch-target);
+  padding: 0 var(--vbds-space-12);
+  border-radius: var(--vbds-radius-sm);
   color: var(--vbds-text);
+  font-size: var(--vbds-label-size);
+  font-weight: 600;
+  text-decoration: none;
+  transition:
+    background var(--vbds-duration) var(--vbds-ease),
+    color var(--vbds-duration) var(--vbds-ease);
+}
+.astra-dash-action svg {
+  color: var(--vbds-primary);
+  flex-shrink: 0;
+}
+.astra-dash-action:hover {
+  background: var(--vbds-primary-subtle);
+  color: var(--vbds-primary);
+}
+.astra-dash-rail__title {
+  margin: 0;
+  font-size: var(--vbds-caption-size);
+  line-height: var(--vbds-caption-line);
+  font-weight: 650;
+  color: var(--vbds-text-secondary);
+}
+.astra-dash-rail__recent {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vbds-space-8);
+  min-width: 0;
+}
+.astra-dash-rail__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.astra-dash-rail__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--vbds-space-8) var(--vbds-space-12);
+  border-radius: var(--vbds-radius-sm);
+  color: var(--vbds-text);
+  text-decoration: none;
+}
+.astra-dash-rail__item:hover {
+  background: var(--vbds-primary-subtle);
+}
+.astra-dash-rail__item:hover .astra-dash-rail__name {
+  color: var(--vbds-primary);
+}
+.astra-dash-rail__name {
+  font-size: var(--vbds-body-size);
+  line-height: var(--vbds-body-line);
+  font-weight: 550;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
-.astra-recent__sub {
+.astra-dash-rail__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--vbds-space-8);
+  min-width: 0;
+}
+.astra-dash-rail__cas {
+  font-family: var(--vbds-font-mono);
   font-size: var(--vbds-caption-size);
+  color: var(--vbds-text-secondary);
+  white-space: nowrap;
+}
+
+/* Question groups: a heading (h2), then KPIs, then cards (h3 titles). */
+.astra-dash-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vbds-space-16);
+  min-width: 0;
+}
+.astra-dash-group__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.astra-dash-question {
+  margin: 0;
+  font-size: var(--vbds-title-size);
+  line-height: var(--vbds-title-line);
+  font-weight: var(--vbds-title-weight);
+  letter-spacing: -0.01em;
+  color: var(--vbds-text);
+}
+.astra-dash-question__sub {
+  margin: 0;
+  font-size: var(--vbds-label-size);
+  line-height: var(--vbds-label-line);
+  color: var(--vbds-text-secondary);
+}
+
+/* KPI tiles. Four across; two across when the group is under 900px. */
+.astra-dash-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--vbds-space-16);
+}
+.astra-dash-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vbds-space-4);
+  min-width: 0;
+  padding: var(--vbds-space-16) var(--vbds-space-20);
+  background: var(--vbds-surface);
+  border: 1px solid var(--vbds-border);
+  border-radius: var(--vbds-radius-card);
+  box-shadow: var(--vbds-shadow-card);
+  color: var(--vbds-text);
+  text-decoration: none;
+  transition: box-shadow var(--vbds-duration) var(--vbds-ease);
+}
+a.astra-dash-kpi:hover {
+  box-shadow: var(--vbds-shadow-raised);
+}
+.astra-dash-kpi__label {
+  font-size: var(--vbds-label-size);
+  line-height: var(--vbds-label-line);
+  font-weight: 600;
   color: var(--vbds-text-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.astra-recent__meta {
+.astra-dash-kpi__value {
+  font-size: var(--vbds-headline-size);
+  line-height: var(--vbds-headline-line);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--vbds-text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.astra-dash-kpi--focal .astra-dash-kpi__value {
+  font-size: var(--vbds-display-size);
+  line-height: var(--vbds-display-line);
+}
+.astra-dash-kpi__caption {
+  font-size: var(--vbds-caption-size);
+  line-height: var(--vbds-caption-line);
+  color: var(--vbds-text-secondary);
+}
+@container (max-width: 899px) {
+  .astra-dash-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Cards. Two across; one column under 720px. A three-up row drops to two
+   across under 960px, and its last card then spans both columns, so a card
+   is never left alone on a row. */
+.astra-dash-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--vbds-space-16);
+  align-items: stretch;
+}
+.astra-dash-cards--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.astra-dash-card {
+  min-width: 0;
+}
+.astra-dash-card--wide {
+  grid-column: 1 / -1;
+}
+@container (max-width: 960px) {
+  .astra-dash-cards--three {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .astra-dash-cards--three > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 720px) {
+  .astra-dash-cards,
+  .astra-dash-cards--three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.astra-dash-empty {
+  margin: 0;
+  padding: var(--vbds-space-16) 0;
+  font-size: var(--vbds-caption-size);
+  line-height: var(--vbds-caption-line);
+  color: var(--vbds-text-secondary);
+}
+
+/* Supply watchlist. The status text is --vbds-text: warning and danger
+   colours are kept for the icon, which meets 3:1 on the tinted fill. */
+.astra-dash-watch {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.astra-dash-watch__row {
   display: flex;
   align-items: center;
-  gap: var(--vbds-space-8);
-  flex-shrink: 0;
+  gap: var(--vbds-space-12);
+  min-width: 0;
+  padding: var(--vbds-space-12) var(--vbds-space-4);
+  border-top: 1px solid var(--vbds-divider);
+  border-radius: var(--vbds-radius-xs);
+  color: var(--vbds-text);
+  text-decoration: none;
 }
-.astra-recent__date {
-  font-size: var(--vbds-caption-size);
-  color: var(--vbds-text-tertiary);
+.astra-dash-watch > li:first-child > .astra-dash-watch__row {
+  border-top: none;
+}
+.astra-dash-watch__row:hover .astra-dash-watch__name {
+  color: var(--vbds-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.astra-dash-watch__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.astra-dash-watch__name {
+  font-size: var(--vbds-body-size);
+  line-height: var(--vbds-body-line);
+  font-weight: 550;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.astra-dash-watch__cas {
+  font-family: var(--vbds-font-mono);
+  font-size: var(--vbds-caption-size);
+  color: var(--vbds-text-secondary);
+}
+.astra-dash-supply {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vbds-space-4);
+  flex-shrink: 0;
+  padding: 2px var(--vbds-space-8);
+  border: 1px solid var(--vbds-warning-border);
+  border-radius: var(--vbds-radius-full);
+  background: var(--vbds-warning-subtle);
+  color: var(--vbds-text);
+  font-size: var(--vbds-caption-size);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.astra-dash-supply svg {
+  color: var(--vbds-warning);
+}
+.astra-dash-supply--danger {
+  border-color: var(--vbds-danger-border);
+  background: var(--vbds-danger-subtle);
+}
+.astra-dash-supply--danger svg {
+  color: var(--vbds-danger);
+}
+
+/* Recent activity reuses the timeline; these reset its list and link styles. */
+.astra-dash .astra-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.astra-dash-activity__link {
+  color: var(--vbds-text);
+  text-decoration: none;
+}
+.astra-dash-activity__link:hover {
+  color: var(--vbds-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* Loading placeholders keep the final layout's heights. */
+.astra-dash-skeleton {
+  background: var(--vbds-surface-2);
+  border-radius: var(--vbds-radius-card);
+}
+.astra-dash-skeleton--kpi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vbds-space-8);
+  min-height: 96px;
+  border: none;
+  box-shadow: none;
+}
+.astra-dash-skeleton--card {
+  min-height: 280px;
+}
+.astra-dash-skeleton--rail {
+  min-height: 160px;
+}
+
+/* Keyboard focus: a ring on every link, row and toggle, in both themes. */
+.astra-dash a:focus-visible,
+.astra-dash button:focus-visible {
+  box-shadow: var(--vbds-shadow-focus);
+}
+
+/* Bars grow once from the left, on mount, using the slow duration. */
+.astra-dash .astra-bars__fill {
+  transform-origin: left center;
+  animation: astra-dash-grow var(--vbds-duration-slow) var(--vbds-ease) both;
+}
+@keyframes astra-dash-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Touch: every bar, legend row, watchlist row and KPI is at least 44px. */
+@media (pointer: coarse) {
+  .astra-dash .astra-bars__link,
+  .astra-dash .astra-stack__legend-link,
+  .astra-dash-watch__row,
+  .astra-dash-rail__item,
+  .astra-dash-action,
+  .astra-dash-kpi {
+    min-height: 44px;
+  }
+}
+
+/* Reduced motion: no animation or transition runs on the dashboard, which
+   covers the bar growth, the skeleton shimmer and the spinner. */
+@media (prefers-reduced-motion: reduce) {
+  .astra-dash *,
+  .astra-dash *::before,
+  .astra-dash *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Narrower than 1200px: the rail becomes a strip above the groups. */
+@media (max-width: 1199px) {
+  .astra-dash-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .astra-dash-rail {
+    position: static;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .astra-dash-rail__search {
+    grid-column: 1;
+  }
+  .astra-dash-actions {
+    grid-column: 2;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+  }
+  .astra-dash-rail__recent {
+    grid-column: 1 / -1;
+  }
+  .astra-dash-rail__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 2px var(--vbds-space-8);
+  }
+}
+
+/* Phone: one column; rail actions in a 2 by 2 grid. */
+@media (max-width: 640px) {
+  .astra-dash-rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .astra-dash-rail__search,
+  .astra-dash-actions,
+  .astra-dash-rail__recent {
+    grid-column: 1;
+  }
+  .astra-dash-actions {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* ── Timeline (history / activity) ──────────────────────────────── */
@@ -1392,6 +1882,24 @@
 /* ── Charts ─────────────────────────────────────────────────────── */
 .astra-chart {
   width: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.astra-chart > .vbds-card {
+  height: 100%;
+}
+.astra-chart-empty {
+  margin: 0;
+  padding: var(--vbds-space-24) 0;
+  font-size: var(--vbds-caption-size);
+  line-height: var(--vbds-caption-line);
+  color: var(--vbds-text-secondary);
+}
+.astra-chart-summary {
+  margin: 0 0 var(--vbds-space-12);
+  font-size: var(--vbds-caption-size);
+  line-height: var(--vbds-caption-line);
+  color: var(--vbds-text-secondary);
 }
 .astra-chart-tooltip {
   padding: var(--vbds-space-8) var(--vbds-space-12);
@@ -1416,7 +1924,7 @@
 .astra-chart-tooltip__swatch {
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: var(--vbds-radius-3xs);
   flex-shrink: 0;
 }
 .astra-chart-tooltip__value {
@@ -1431,11 +1939,27 @@
   flex-direction: column;
   gap: var(--vbds-space-12);
 }
+.astra-bars__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--vbds-space-12);
+}
 .astra-bars__row {
+  min-width: 0;
+}
+/* A row is one link (label, value and bar) when it has a target. */
+.astra-bars__link,
+.astra-bars__body {
   display: flex;
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--vbds-radius-xs);
 }
 .astra-bars__head {
   display: flex;
@@ -1453,11 +1977,6 @@
   text-overflow: ellipsis;
   min-width: 0;
 }
-.astra-bars__link {
-  min-width: 0;
-  text-decoration: none;
-  overflow: hidden;
-}
 .astra-bars__link:hover .astra-bars__label {
   color: var(--vbds-primary);
   text-decoration: underline;
@@ -1472,11 +1991,11 @@
 }
 .astra-bars__unit {
   font-weight: 400;
-  color: var(--vbds-text-tertiary);
+  color: var(--vbds-text-secondary);
 }
 .astra-bars__track {
   height: 8px;
-  border-radius: 4px;
+  border-radius: var(--vbds-radius-2xs);
   background: var(--vbds-surface-2);
   overflow: hidden;
 }
@@ -1486,9 +2005,9 @@
   transition: width var(--vbds-duration-slow) var(--vbds-ease);
 }
 .astra-bars__more {
+  margin: var(--vbds-space-4) 0 0;
   font-size: var(--vbds-caption-size);
-  color: var(--vbds-text-tertiary);
-  margin-top: var(--vbds-space-4);
+  color: var(--vbds-text-secondary);
 }
 
 /* 100% stacked composition bar */
@@ -1496,7 +2015,7 @@
   display: flex;
   gap: 2px; /* 2px surface gap between fills */
   height: 12px;
-  border-radius: 6px;
+  border-radius: var(--vbds-radius-xs);
   overflow: hidden;
   background: var(--vbds-surface-2);
 }
@@ -1505,16 +2024,38 @@
   transition: flex-grow var(--vbds-duration-slow) var(--vbds-ease);
 }
 .astra-stack__seg:first-child {
-  border-radius: 6px 0 0 6px;
+  border-radius: var(--vbds-radius-xs) 0 0 var(--vbds-radius-xs);
 }
 .astra-stack__seg:last-child {
   border-radius: 0 6px 6px 0;
 }
 .astra-stack__legend {
+  list-style: none;
+  margin: var(--vbds-space-16) 0 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: var(--vbds-space-8);
-  margin-top: var(--vbds-space-16);
+}
+.astra-stack__legend-link {
+  display: flex;
+  align-items: center;
+  gap: var(--vbds-space-8);
+  width: 100%;
+  min-width: 0;
+  color: inherit;
+  font-size: var(--vbds-caption-size);
+  text-decoration: none;
+  border-radius: var(--vbds-radius-xs);
+}
+.astra-stack__legend-link:hover .astra-stack__legend-label {
+  color: var(--vbds-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.astra-stack__icon {
+  color: var(--vbds-text-secondary);
+  flex-shrink: 0;
 }
 .astra-stack__legend-item {
   display: flex;
@@ -1543,7 +2084,7 @@
 }
 .astra-stack__legend-pct {
   font-weight: 500;
-  color: var(--vbds-text-tertiary);
+  color: var(--vbds-text-secondary);
   min-width: 34px;
   text-align: right;
 }
@@ -1564,7 +2105,7 @@
 .astra-legend__swatch {
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: var(--vbds-radius-3xs);
   flex-shrink: 0;
 }
 
@@ -1744,7 +2285,7 @@
 }
 .astra-auth__account-title {
   display: block;
-  font-size: 10.5px;
+  font-size: var(--vbds-micro-size);
   color: var(--vbds-text-tertiary);
   white-space: nowrap;
   overflow: hidden;
@@ -2111,6 +2652,27 @@
   flex-wrap: wrap;
   gap: var(--vbds-space-8);
 }
+/* The name leads the synthesis tables and stays in view while the other columns scroll
+   sideways on a phone, so it is never cut off at the card's edge. */
+.astra-table thead th.astra-table__lead {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  min-width: 240px;
+}
+.astra-table tbody td.astra-table__lead {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 240px;
+  background: var(--vbds-surface);
+}
+@media (max-width: 640px) {
+  .astra-table thead th.astra-table__lead,
+  .astra-table tbody td.astra-table__lead {
+    min-width: 200px;
+  }
+}
 .astra-muted {
   color: var(--vbds-text-tertiary);
   font-size: var(--vbds-caption-size);
@@ -2176,8 +2738,17 @@
   stroke: var(--vbds-primary);
   stroke-width: 2.5;
 }
-.astra-map__link:focus-visible {
+/* Keyboard focus: the ring is drawn by .astra-map__focus-ring, not the (unrendered) SVG outline. */
+.astra-map__link:focus {
   outline: none;
+}
+.astra-map__focus-ring {
+  fill: none;
+  stroke: none;
+  stroke-width: 2.5;
+}
+.astra-map__link:focus-visible .astra-map__focus-ring {
+  stroke: var(--vbds-primary);
 }
 .astra-map-legend {
   display: flex;
@@ -2268,10 +2839,12 @@
 }
 /* Ketcher sizes itself to its parent, so the canvas region needs a real height.
    Ketcher paints its own light UI; keep its region light in dark mode too. */
+/* The footer (Cancel, Use structure) must stay inside the dialog, so the canvas gives up height before
+   anything else does: head, lookup, analysis strip and footer need about 300px together. */
 .astra-sketcher__canvas {
   position: relative;
   flex: 1;
-  min-height: 420px;
+  min-height: 120px;
   color-scheme: light;
 }
 .astra-sketcher__host {
@@ -2346,7 +2919,7 @@
 }
 .astra-analysis--empty {
   font-size: var(--vbds-caption-size);
-  color: var(--vbds-text-tertiary);
+  color: var(--vbds-text-secondary);
 }
 .astra-analysis__item {
   display: flex;
@@ -2357,7 +2930,7 @@
 .astra-analysis__item dt {
   font-size: var(--vbds-caption-size);
   font-weight: var(--vbds-caption-weight);
-  color: var(--vbds-text-tertiary);
+  color: var(--vbds-text-secondary);
   white-space: nowrap;
 }
 .astra-analysis__item dd {
@@ -2379,6 +2952,7 @@
 }
 .astra-sketcher__foot {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--vbds-space-8);
   padding: var(--vbds-space-12) var(--vbds-space-20);
@@ -2387,6 +2961,8 @@
 .astra-sketcher__notice {
   flex: 1;
   min-width: 0;
+  /* A pasted or typed run of characters has no spaces: it must wrap, not run under the buttons. */
+  overflow-wrap: anywhere;
   font-size: var(--vbds-caption-size);
   color: var(--vbds-danger);
 }
@@ -2403,9 +2979,33 @@
     inset: 0;
     border-radius: 0;
   }
+  /* On a phone the description takes the height the toolbar needs: Ketcher then scrolls its tools and its
+     scroll control covers the reaction arrow. It stays for screen readers, out of sight. */
+  .astra-sketcher__desc {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* A short window (a laptop with the browser zoomed in) has no room for the long description above the canvas.
+   It stays for screen readers, out of sight, and the title and the footer remain. */
+@media (max-height: 720px) {
+  .astra-sketcher__desc {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
-/* Route editor — scrolls inside the dialog; the dialog itself only caps height. */
+/* Route editor — the dialog's body is the one scroll container, and the footer stays pinned
+   to its bottom edge, so Cancel and Add route are visible on a phone without scrolling past
+   the inputs. */
 .astra-route-editor {
   display: flex;
   flex-direction: column;
@@ -2416,8 +3016,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--vbds-space-16);
-  max-height: calc(100vh - 280px);
-  overflow-y: auto;
   padding-right: var(--vbds-space-4);
 }
 .astra-route-editor__preferred {
@@ -2486,9 +3084,15 @@
   font-family: var(--vbds-font-mono);
 }
 .astra-route-editor__footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   display: flex;
   justify-content: flex-end;
   gap: var(--vbds-space-8);
+  padding-top: var(--vbds-space-12);
+  border-top: 1px solid var(--vbds-divider);
+  background: var(--vbds-surface);
 }
 @media (max-width: 640px) {
   .astra-route-editor__wide {
@@ -2558,12 +3162,18 @@
     inset: 0 auto 0 0;
     width: var(--astra-sidebar-width);
     transform: translateX(-100%);
-    transition: transform var(--vbds-duration-slow) var(--vbds-ease);
+    /* A closed drawer leaves the tab order and the accessibility tree. The visibility transition keeps it on screen while it slides out. */
+    visibility: hidden;
+    transition: transform var(--vbds-duration-slow) var(--vbds-ease),
+      visibility var(--vbds-duration-slow) var(--vbds-ease);
     box-shadow: var(--vbds-shadow-overlay);
     z-index: 60;
   }
+  /* Opening makes the drawer visible at once so focus can move into it; only closing animates visibility. */
   .astra-shell[data-mobile-open='true'] .astra-sidebar {
     transform: translateX(0);
+    visibility: visible;
+    transition: transform var(--vbds-duration-slow) var(--vbds-ease);
   }
   [data-collapsed='true'] .astra-sidebar__wordmark,
   [data-collapsed='true'] .astra-sidebar__tagline,
@@ -2595,7 +3205,18 @@
   .astra-topbar__quick-add {
     display: none;
   }
+  /* Visually hidden rather than display:none, so the button keeps its accessible name. */
   .astra-search-trigger__text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+  /* The Ctrl K hint is a keyboard shortcut, so it is not shown on touch phones. */
+  .astra-search-trigger .astra-kbd {
     display: none;
   }
 }
@@ -2617,5 +3238,11 @@
     margin-left: 0;
     border-top: 1px solid var(--vbds-divider);
     padding-top: var(--vbds-space-12);
+  }
+  /* In a column these row-direction bases would become heights (340px of meta, 200px of structure). */
+  .astra-result--list .astra-result__top,
+  .astra-result--list .astra-result__meta,
+  .astra-result--list .astra-result__structure {
+    flex: 0 0 auto;
   }
 }

@@ -27,10 +27,18 @@
   }
 }
 
+/* The end frame is explicit. Without it the browser animates to the element's
+   computed transform, so a centred overlay (translate in its own transform)
+   jumped from the viewport centre into place. Centring lives in the `translate`
+   property, which the animation never touches. */
 @keyframes vbds-scale-in {
   from {
     opacity: 0;
     transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 

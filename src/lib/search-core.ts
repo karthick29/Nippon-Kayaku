@@ -134,6 +134,11 @@ export interface HighlightSegment {
   match: boolean;
 }
 
+/** One character with case and diacritics folded: the per-character form of normalize(). */
+function foldChar(ch: string): string {
+  return ch.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '');
+}
+
 /**
  * Splits text into matched / unmatched segments for <mark> rendering.
  * Falls back to a single unmatched segment when the query is not a
@@ -144,7 +149,41 @@ export function highlight(text: string, query: string): HighlightSegment[] {
   const q = normalize(query);
   if (!q || q.length < 1) return [{ text, match: false }];
 
-  const haystack = normalize(text);
+  // Match on a folded copy. folded[i] came from text.slice(starts[i], ends[i]), so a range found in
+  // the copy maps back onto the original. Slicing the original with folded indexes is wrong once
+  // whitespace has collapsed or a character has changed length.
+  let haystack = '';
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let offset = 0;
+  for (const ch of text) {
+    const start = offset;
+    offset += ch.length;
+    if (/\s/.test(ch)) {
+      // A run of whitespace is one space, and leading whitespace is dropped, as normalize() does.
+      if (haystack === '') continue;
+      if (haystack.endsWith(' ')) {
+        ends[ends.length - 1] = offset;
+      } else {
+        haystack += ' ';
+        starts.push(start);
+        ends.push(offset);
+      }
+      continue;
+    }
+    const folded = foldChar(ch);
+    for (let unit = 0; unit < folded.length; unit += 1) {
+      starts.push(start);
+      ends.push(offset);
+    }
+    haystack += folded;
+  }
+  if (haystack.endsWith(' ')) {
+    haystack = haystack.slice(0, -1);
+    starts.pop();
+    ends.pop();
+  }
+
   const segments: HighlightSegment[] = [];
   let cursor = 0;
 
@@ -174,10 +213,14 @@ export function highlight(text: string, query: string): HighlightSegment[] {
     else merged.push([r[0], r[1]]);
   }
 
-  for (const [start, end] of merged) {
+  for (const [from, to] of merged) {
+    // Two folded units can come from one original character (a ligature split between two tokens),
+    // so never emit text that has already been written.
+    const start = Math.max(starts[from] ?? cursor, cursor);
+    const end = Math.max(ends[to - 1] ?? start, start);
     if (start > cursor) segments.push({ text: text.slice(cursor, start), match: false });
-    segments.push({ text: text.slice(start, end), match: true });
-    cursor = end;
+    if (end > start) segments.push({ text: text.slice(start, end), match: true });
+    cursor = Math.max(cursor, end);
   }
   if (cursor < text.length) segments.push({ text: text.slice(cursor), match: false });
 

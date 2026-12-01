@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { NextConfig } from 'next';
 
@@ -23,7 +24,15 @@ const nextConfig: NextConfig = {
     // next/dynamic `ssr: false`, Next compiles the client component for its
     // SSR pass. Ketcher never runs on the server and paper never runs its
     // Node path in a browser, so apply paper's own mapping to every build.
-    const paperNode = path.join(path.dirname(require.resolve('paper/package.json')), 'dist', 'node');
+    // paper is not a direct dependency (it comes in through ketcher-core and is
+    // hoisted to the top-level node_modules), so the path is built here instead of
+    // resolved: a missing copy is reported below, not thrown while the config loads.
+    const paperNode = path.join(__dirname, 'node_modules', 'paper', 'dist', 'node');
+    if (!existsSync(path.join(paperNode, 'self.js'))) {
+      console.warn(
+        `next.config: paper's Node shim is not at ${paperNode}. The Ketcher editor will not compile until paper is installed in the top-level node_modules (run npm install).`,
+      );
+    }
     config.resolve.alias = {
       ...config.resolve.alias,
       [path.join(paperNode, 'self.js')]: false,

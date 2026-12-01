@@ -1,5 +1,5 @@
 import 'server-only';
-import { describeStructure, MAX_STRUCTURE_LENGTH } from './rdkit';
+import { describeStructure, MAX_STRUCTURE_LENGTH, refusalFor } from './rdkit';
 
 /* ════════════════════════════════════════════════════════════════════
    Reading a drawn reaction.
@@ -81,7 +81,12 @@ export async function parseReaction(text: string): Promise<ParsedReaction | { pr
     const seen = new Set<string>();
     for (const smiles of list) {
       const info = smiles.length <= MAX_STRUCTURE_LENGTH ? await describeStructure(smiles) : null;
-      if (!info) return { problem: `One of the structures ${where} the arrow isn’t a molecule ASTRA can read. Look for atoms with too many bonds.` };
+      if (!info) {
+        // Say why when it is known (R-group placeholders, a search pattern), not only that it is unreadable.
+        const reason = smiles.length <= MAX_STRUCTURE_LENGTH ? await refusalFor(smiles) : 'It is too long to read';
+        const hint = reason.startsWith('Not a valid') ? ' Look for atoms with too many bonds.' : '';
+        return { problem: `One of the structures ${where} the arrow isn’t a molecule ASTRA can read: ${reason}.${hint}` };
+      }
       // The same molecule drawn twice (2 equivalents) is one input.
       if (seen.has(info.canonicalSmiles)) continue;
       seen.add(info.canonicalSmiles);

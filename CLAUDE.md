@@ -6,7 +6,8 @@ Working notes for this repo. Read this before making changes.
 
 ## What ASTRA is
 
-Internal chemical intelligence platform for Nippon Kayaku. Business teams search chemicals and
+Internal chemical intelligence platform for a chemical manufacturer. The client is a placeholder,
+**Acme Chemicals**; product and company names live only in `src/lib/brand.ts`. Business teams search chemicals and
 manage products, suppliers and manufacturing capability. **Not** an eCommerce site — there are no
 prices, carts or checkout, and there should never be.
 

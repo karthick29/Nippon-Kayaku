@@ -21,6 +21,8 @@
   --vbds-primary-subtle-hover: #dbeafe;
   --vbds-primary-border: #bfdbfe;
   --vbds-on-primary: #ffffff;
+  --vbds-on-success: #ffffff;
+  --vbds-on-danger: #ffffff;
 
   /* ── Secondary: Teal · Accent: Indigo ──────────────────────────── */
   --vbds-secondary: #14b8a6;
@@ -37,8 +39,9 @@
   --vbds-surface-2: #f1f5f9;
   --vbds-surface-3: #e2e8f0;
   --vbds-text: #0f172a;
-  --vbds-text-secondary: #64748b;
-  --vbds-text-tertiary: #94a3b8;
+  --vbds-text-secondary: #627188;
+  /* Text tokens are kept at 4.5:1 or better on every surface they sit on (measured). */
+  --vbds-text-tertiary: #5f6b7d;
   --vbds-divider: #e2e8f0;
   --vbds-border: #e2e8f0;
   --vbds-border-strong: #cbd5e1;
@@ -50,13 +53,13 @@
   --vbds-glass-blur: 14px;
 
   /* ── Status ────────────────────────────────────────────────────── */
-  --vbds-success: #16a34a;
+  --vbds-success: #15803d;
   --vbds-success-subtle: #f0fdf4;
   --vbds-success-border: #bbf7d0;
-  --vbds-warning: #d97706;
+  --vbds-warning: #b45309;
   --vbds-warning-subtle: #fffbeb;
   --vbds-warning-border: #fde68a;
-  --vbds-danger: #dc2626;
+  --vbds-danger: #b91c1c;
   --vbds-danger-subtle: #fef2f2;
   --vbds-danger-border: #fecaca;
   --vbds-info: #2563eb;
@@ -129,6 +132,8 @@
   --vbds-caption-size: 12px;
   --vbds-caption-line: 16px;
   --vbds-caption-weight: 500;
+  /* Smallest step on the scale. Replaces the 9.5 to 10.5px literals in the sidebar, badges and counts. */
+  --vbds-micro-size: 11px;
 
   /* ── Radius ────────────────────────────────────────────────────── */
   --vbds-radius-card: 24px;
@@ -139,6 +144,8 @@
   --vbds-radius-fab: 28px;
   --vbds-radius-sm: 12px;
   --vbds-radius-xs: 8px;
+  --vbds-radius-2xs: 4px;
+  --vbds-radius-3xs: 2px;
   --vbds-radius-full: 999px;
 
   /* ── Spacing (8pt grid) ────────────────────────────────────────── */
@@ -160,6 +167,11 @@
   --vbds-shadow-raised: 0 2px 4px rgba(15, 23, 42, 0.06), 0 12px 24px rgba(15, 23, 42, 0.1);
   --vbds-shadow-overlay: 0 8px 16px rgba(15, 23, 42, 0.08), 0 24px 48px rgba(15, 23, 42, 0.16);
   --vbds-shadow-focus: 0 0 0 3px rgba(37, 99, 235, 0.18);
+  --vbds-shadow-focus-danger: 0 0 0 3px rgba(220, 38, 38, 0.16);
+  --vbds-shadow-thumb: 0 1px 3px rgba(15, 23, 42, 0.24);
+
+  /* ── Switch thumb (theme-invariant; a fixed white knob on either track colour) ── */
+  --vbds-switch-thumb: #ffffff;
 
   /* ── Motion ────────────────────────────────────────────────────── */
   --vbds-duration: 150ms;
@@ -172,6 +184,7 @@
 
   /* ── App shell geometry ────────────────────────────────────────── */
   --astra-sidebar-width: 244px;
+  --astra-rail-width: 232px;
   --astra-sidebar-collapsed: 68px;
   --astra-topbar-height: 60px;
   --astra-row-height: 44px;
@@ -214,12 +227,16 @@
 
 /* ── Dark mode ─────────────────────────────────────────────────────── */
 [data-theme='dark'] {
-  --vbds-primary: #3b82f6;
+  --vbds-primary: #4488f6;
   --vbds-primary-hover: #60a5fa;
   --vbds-primary-active: #93c5fd;
   --vbds-primary-subtle: #16233d;
   --vbds-primary-subtle-hover: #1c2f52;
   --vbds-primary-border: #24406e;
+  /* Dark fills are bright, so their labels are near-black (5:1 or better on every fill, hover and pressed state). */
+  --vbds-on-primary: #0b0f17;
+  --vbds-on-success: #0b0f17;
+  --vbds-on-danger: #0b0f17;
 
   --vbds-secondary: #2dd4bf;
   --vbds-secondary-subtle: #0d2b2a;
@@ -234,7 +251,7 @@
   --vbds-surface-3: #252d3d;
   --vbds-text: #f1f5f9;
   --vbds-text-secondary: #94a3b8;
-  --vbds-text-tertiary: #64748b;
+  --vbds-text-tertiary: #8694a8;
   --vbds-divider: #232b3a;
   --vbds-border: #232b3a;
   --vbds-border-strong: #364154;
@@ -296,6 +313,8 @@
   --vbds-shadow-raised: 0 2px 4px rgba(0, 0, 0, 0.4), 0 12px 24px rgba(0, 0, 0, 0.4);
   --vbds-shadow-overlay: 0 8px 16px rgba(0, 0, 0, 0.44), 0 24px 48px rgba(0, 0, 0, 0.5);
   --vbds-shadow-focus: 0 0 0 3px rgba(59, 130, 246, 0.28);
+  --vbds-shadow-focus-danger: 0 0 0 3px rgba(248, 113, 113, 0.28);
+  --vbds-shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {

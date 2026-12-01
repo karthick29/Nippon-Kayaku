@@ -7,6 +7,8 @@ import type { CompanyRow, EquipmentMaster, ProductRow } from '@/lib/types';
 import { Badge, Button, Card, EmptyState } from '@/components/vbds';
 import { exportCsv, exportExcel, exportPdf, type ExportColumn } from '@/lib/export';
 import { formatDate } from '@/lib/format';
+import { COMPANY_NAME, PRODUCT_NAME } from '@/lib/brand';
+import type { ExportAccess } from './export-access';
 
 /* ════════════════════════════════════════════════════════════════════
    Reports.
@@ -29,14 +31,18 @@ interface ReportDefinition<T> {
   previewColumns: number;
 }
 
+const EXPORT_REASON_ID = 'astra-export-reason';
+
 export function ReportBuilder({
   products,
   companies,
   equipment,
+  exportAccess,
 }: {
   products: ProductRow[];
   companies: CompanyRow[];
   equipment: EquipmentMaster[];
+  exportAccess: ExportAccess;
 }) {
   const [activeId, setActiveId] = useState('product-report');
   const [busy, setBusy] = useState<Format | null>(null);
@@ -50,7 +56,7 @@ export function ReportBuilder({
     { header: 'Status', accessor: (p) => p.status, width: 14 },
     { header: 'Companies', accessor: (p) => p.companyCount, width: 12 },
     { header: 'Suppliers', accessor: (p) => p.companies.map((c) => c.name).join('; '), width: 46 },
-    { header: 'Created', accessor: (p) => formatDate(p.createdAt), width: 14 },
+    { header: 'Created', accessor: (p) => formatDate(p.createdAt), isoDate: (p) => p.createdAt, width: 14 },
   ];
 
   const companyColumns: ExportColumn<CompanyRow>[] = [
@@ -126,6 +132,7 @@ export function ReportBuilder({
   const active = REPORTS.find((r) => r.id === activeId)!;
 
   async function run(format: Format) {
+    if (!exportAccess.allowed) return;
     if (active.rows.length === 0) {
       toast.error('This report has no rows to export.');
       return;
@@ -139,7 +146,7 @@ export function ReportBuilder({
       else
         await exportPdf(active.rows, active.columns, name, {
           title: active.title,
-          subtitle: 'ASTRA · Nippon Kayaku',
+          subtitle: `${PRODUCT_NAME} · ${COMPANY_NAME}`,
         });
 
       toast.success(`${active.title} exported as ${format.toUpperCase()}`);
@@ -189,11 +196,21 @@ export function ReportBuilder({
 
           <div style={{ flex: 1 }} />
 
+          {!exportAccess.allowed && exportAccess.reason && (
+            <span
+              id={EXPORT_REASON_ID}
+              style={{ fontSize: 'var(--vbds-caption-size)', color: 'var(--vbds-text-secondary)' }}
+            >
+              {exportAccess.reason}
+            </span>
+          )}
           <Button
             variant="outlined"
             size="sm"
             icon={<FileText size={14} />}
             loading={busy === 'csv'}
+            disabled={!exportAccess.allowed}
+            aria-describedby={exportAccess.allowed ? undefined : EXPORT_REASON_ID}
             onClick={() => void run('csv')}
           >
             CSV
@@ -203,11 +220,20 @@ export function ReportBuilder({
             size="sm"
             icon={<FileSpreadsheet size={14} />}
             loading={busy === 'xlsx'}
+            disabled={!exportAccess.allowed}
+            aria-describedby={exportAccess.allowed ? undefined : EXPORT_REASON_ID}
             onClick={() => void run('xlsx')}
           >
             Excel
           </Button>
-          <Button size="sm" icon={<FileType2 size={14} />} loading={busy === 'pdf'} onClick={() => void run('pdf')}>
+          <Button
+            size="sm"
+            icon={<FileType2 size={14} />}
+            loading={busy === 'pdf'}
+            disabled={!exportAccess.allowed}
+            aria-describedby={exportAccess.allowed ? undefined : EXPORT_REASON_ID}
+            onClick={() => void run('pdf')}
+          >
             PDF
           </Button>
         </div>
@@ -245,7 +271,8 @@ export function ReportBuilder({
             <div className="astra-table-footer">
               <span>
                 Previewing {previewRows.length} of {active.rows.length} rows and {previewColumns.length} of{' '}
-                {active.columns.length} columns. Exports include every row and column.
+                {active.columns.length} columns.{' '}
+                {exportAccess.allowed ? 'Exports include every row and column.' : 'Exports are not available to your role.'}
               </span>
             </div>
           </>

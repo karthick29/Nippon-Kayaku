@@ -36,7 +36,7 @@ import {
 } from '@/components/vbds';
 import { StructureField, useStructurePreview } from '@/components/chem/StructureField';
 import { StructureSvg } from '@/components/chem/StructureSvg';
-import { productBasicsSchema, type ProductBasicsValues } from '@/lib/validation';
+import { productBasicsSchema, productCompanyLinkSchema, type ProductBasicsValues } from '@/lib/validation';
 import { statusTone } from '@/lib/status';
 import { cx } from '@/lib/cn';
 
@@ -71,6 +71,61 @@ const STEPS = [
   { title: 'Review', hint: 'Confirm and submit' },
 ];
 
+/** The empty form. Discard, the draft check and the first render all use this. */
+function blankValues(applications: Application[], categories: ProductCategory[]): ProductBasicsValues {
+  return {
+    name: '',
+    casNumber: '',
+    smiles: '',
+    molecularFormula: '',
+    molecularWeight: undefined,
+    applicationId: applications[0]?.id ?? '',
+    categoryId: categories[0]?.id ?? '',
+    status: 'Development',
+    description: '',
+  };
+}
+
+/** True when nothing has been entered, so there is nothing worth keeping as a draft. */
+function isBlankDraft(
+  values: Partial<ProductBasicsValues> | undefined,
+  links: CompanyLink[],
+  synonyms: string[],
+  blank: ProductBasicsValues,
+): boolean {
+  if (links.length > 0 || synonyms.length > 0) return false;
+  const current: Partial<ProductBasicsValues> = { ...blank, ...values };
+  return (Object.keys(blank) as Array<keyof ProductBasicsValues>).every(
+    (key) => (current[key] ?? '') === (blank[key] ?? ''),
+  );
+}
+
+/** The next placeholder code after the highest PR-nnn used on any link, so removing a link never makes a code repeat. */
+function nextProductCode(links: CompanyLink[]): string {
+  let next = 901;
+  for (const link of links) {
+    for (const code of link.productCodes.split(',')) {
+      const match = /^PR-(\d+)$/i.exec(code.trim());
+      if (match) next = Math.max(next, Number(match[1]) + 1);
+    }
+  }
+  return `PR-${next}`;
+}
+
+/** A link as the API takes it: product codes split from the comma-separated field, blanks dropped. */
+function linkPayload(link: CompanyLink) {
+  return {
+    companyId: link.companyId,
+    productCodes: link.productCodes
+      .split(',')
+      .map((c) => c.trim())
+      .filter(Boolean),
+    strength: link.strength || undefined,
+    presentation: link.presentation || undefined,
+    remarks: link.remarks || undefined,
+  };
+}
+
 export function ProductWizard({
   applications,
   categories,
@@ -89,21 +144,14 @@ export function ProductWizard({
   const [submitting, setSubmitting] = useState(false);
   const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const restored = useRef(false);
+  /** Per attached company (by companyId): the first problem to show on its card. */
+  const [linkIssues, setLinkIssues] = useState<Record<string, string>>({});
+  const blank = useMemo(() => blankValues(applications, categories), [applications, categories]);
 
   const form = useForm<ProductBasicsValues>({
     resolver: zodResolver(productBasicsSchema),
     mode: 'onBlur',
-    defaultValues: {
-      name: '',
-      casNumber: '',
-      smiles: '',
-      molecularFormula: '',
-      molecularWeight: undefined,
-      applicationId: applications[0]?.id ?? '',
-      categoryId: categories[0]?.id ?? '',
-      status: 'Development',
-      description: '',
-    },
+    defaultValues: blank,
   });
 
   const values = form.watch();
@@ -126,19 +174,30 @@ export function ProductWizard({
       if (draft.values) form.reset(draft.values);
       if (draft.links) setLinks(draft.links);
       if (draft.synonyms) setSynonyms(draft.synonyms);
-      if (draft.savedAt) {
+      // A blank draft, saved by an earlier build, has nothing to pick up.
+      if (draft.savedAt && !isBlankDraft(draft.values, draft.links ?? [], draft.synonyms ?? [], blank)) {
         setDraftSavedAt(draft.savedAt);
         toast('Draft restored', { description: 'Picked up where you left off.' });
       }
     } catch {
       /* corrupt draft — ignore and start fresh */
     }
-  }, [form]);
+  }, [form, blank]);
 
   /* ── Draft autosave (debounced) ───────────────────────────────── */
   useEffect(() => {
     if (!restored.current) return;
     const timer = setTimeout(() => {
+      // An untouched form saves nothing, and removes an older draft.
+      if (isBlankDraft(values, links, synonyms, blank)) {
+        try {
+          localStorage.removeItem(DRAFT_KEY);
+        } catch {
+          /* storage unavailable — nothing to remove */
+        }
+        setDraftSavedAt(null);
+        return;
+      }
       const savedAt = new Date().toISOString();
       try {
         localStorage.setItem(DRAFT_KEY, JSON.stringify({ values, links, synonyms, savedAt }));
@@ -148,7 +207,7 @@ export function ProductWizard({
       }
     }, 600);
     return () => clearTimeout(timer);
-  }, [values, links, synonyms]);
+  }, [values, links, synonyms, blank]);
 
   const clearDraft = useCallback(() => {
     try {
@@ -176,7 +235,7 @@ export function ProductWizard({
             ...current,
             {
               companyId,
-              productCodes: `PR-${String(900 + current.length + 1)}`,
+              productCodes: nextProductCode(current),
               strength: '',
               presentation: '',
               remarks: '',
@@ -187,6 +246,23 @@ export function ProductWizard({
 
   function updateLink(companyId: string, patch: Partial<CompanyLink>) {
     setLinks((current) => current.map((l) => (l.companyId === companyId ? { ...l, ...patch } : l)));
+    setLinkIssues((current) => {
+      if (!(companyId in current)) return current;
+      const next = { ...current };
+      delete next[companyId];
+      return next;
+    });
+  }
+
+  /** Runs every attached company's link through the API's own schema and shows the first problem on its card. */
+  function checkLinks(): boolean {
+    const issues: Record<string, string> = {};
+    for (const link of links) {
+      const result = productCompanyLinkSchema.safeParse(linkPayload(link));
+      if (!result.success) issues[link.companyId] = result.error.issues[0]?.message ?? 'Check this company link';
+    }
+    setLinkIssues(issues);
+    return Object.keys(issues).length === 0;
   }
 
   function addSynonym() {
@@ -205,6 +281,10 @@ export function ProductWizard({
         return;
       }
     }
+    if (next > step && step === 1 && !checkLinks()) {
+      toast.error('Fix the highlighted company links before reviewing.');
+      return;
+    }
     setStep(Math.max(0, Math.min(STEPS.length - 1, next)));
   }
 
@@ -213,6 +293,11 @@ export function ProductWizard({
     if (!valid) {
       setStep(0);
       toast.error('Fix the highlighted fields before submitting.');
+      return;
+    }
+    if (!checkLinks()) {
+      setStep(1);
+      toast.error('Fix the highlighted company links before submitting.');
       return;
     }
 
@@ -224,16 +309,7 @@ export function ProductWizard({
         molecularFormula: values.molecularFormula || undefined,
         description: values.description || undefined,
         synonyms,
-        companies: links.map((l) => ({
-          companyId: l.companyId,
-          productCodes: l.productCodes
-            .split(',')
-            .map((c) => c.trim())
-            .filter(Boolean),
-          strength: l.strength || undefined,
-          presentation: l.presentation || undefined,
-          remarks: l.remarks || undefined,
-        })),
+        companies: links.map(linkPayload),
       };
 
       const response = await fetch('/api/products', {
@@ -248,14 +324,26 @@ export function ProductWizard({
       };
 
       if (!response.ok) {
-        // Map server-side field errors back onto the form.
-        if (body.error?.fields) {
-          for (const [field, message] of Object.entries(body.error.fields)) {
+        // Send each server error to where it was typed: product fields to step 1, and
+        // "companies.N.<field>" to the Nth attached company on step 2.
+        const fields = body.error?.fields ?? {};
+        const basicsFields = new Set(Object.keys(blank));
+        const issues: Record<string, string> = {};
+        let basicsFailed = false;
+        for (const [field, message] of Object.entries(fields)) {
+          const link = /^companies\.(\d+)\./.exec(field);
+          if (link) {
+            const target = links[Number(link[1])];
+            if (target && !(target.companyId in issues)) issues[target.companyId] = message;
+          } else if (basicsFields.has(field)) {
             form.setError(field as keyof ProductBasicsValues, { message });
+            basicsFailed = true;
           }
-          setStep(0);
         }
-        throw new Error(body.error?.message ?? 'Could not create the product');
+        setLinkIssues(issues);
+        if (basicsFailed) setStep(0);
+        else if (Object.keys(issues).length > 0) setStep(1);
+        throw new Error(Object.values(fields)[0] ?? body.error?.message ?? 'Could not create the product');
       }
 
       clearDraft();
@@ -522,6 +610,11 @@ export function ProductWizard({
                             onClick={() => toggleCompany(link.companyId)}
                           />
                         </div>
+                        {linkIssues[link.companyId] && (
+                          <p role="alert" style={{ color: 'var(--vbds-danger)', fontSize: 'var(--vbds-caption-size)', marginBottom: 12 }}>
+                            {linkIssues[link.companyId]}
+                          </p>
+                        )}
                         <div className="astra-form-grid">
                           <TextField
                             label="Product codes"
@@ -681,9 +774,10 @@ export function ProductWizard({
             variant="text"
             onClick={() => {
               clearDraft();
-              form.reset();
+              form.reset(blank);
               setLinks([]);
               setSynonyms([]);
+              setLinkIssues({});
               setDraftSavedAt(null);
               setStep(0);
               toast('Draft discarded');

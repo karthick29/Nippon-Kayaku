@@ -4,7 +4,9 @@ import { Check, ChevronDown, Minus, Search, X } from 'lucide-react';
 import {
   forwardRef,
   useId,
+  useRef,
   type InputHTMLAttributes,
+  type KeyboardEvent,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
@@ -422,20 +424,66 @@ export function SegmentedControl({
   className,
 }: SegmentedControlProps) {
   const opts = items.map((i) => (typeof i === 'string' ? { label: i, value: i } : i));
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const checked = opts.findIndex((o) => o.value === value);
+  // Roving tabindex: the group is one tab stop (the checked option, or the first when none is checked).
+  const tabStop = checked >= 0 ? checked : 0;
+
+  const choose = (index: number) => {
+    const next = opts[index];
+    if (!next) return;
+    buttons.current[index]?.focus();
+    if (next.value !== value) onValueChange?.(next.value);
+  };
+
+  // The radio pattern: arrow keys move focus and selection (wrapping), Home and End jump to the ends.
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const count = opts.length;
+    if (count === 0) return;
+    const from = buttons.current.indexOf(event.target as HTMLButtonElement);
+    const current = from >= 0 ? from : tabStop;
+    let target: number;
+    switch (event.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        target = (current + 1) % count;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        target = (current - 1 + count) % count;
+        break;
+      case 'Home':
+        target = 0;
+        break;
+      case 'End':
+        target = count - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    choose(target);
+  };
+
   return (
     <div
       className={cx('vbds-segmented', fullWidth && 'vbds-segmented--full', className)}
       role="radiogroup"
       aria-label={ariaLabel}
+      onKeyDown={onKeyDown}
     >
-      {opts.map((o) => (
+      {opts.map((o, index) => (
         <button
           key={o.value}
+          ref={(el) => {
+            buttons.current[index] = el;
+          }}
           type="button"
           role="radio"
           aria-checked={o.value === value}
+          tabIndex={index === tabStop ? 0 : -1}
           className={cx('vbds-segmented__item', o.value === value && 'vbds-segmented__item--active')}
-          onClick={() => onValueChange?.(o.value)}
+          onClick={() => choose(index)}
         >
           {o.icon}
           {o.label}

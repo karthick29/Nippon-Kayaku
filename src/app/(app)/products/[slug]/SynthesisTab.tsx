@@ -36,9 +36,12 @@ export function SynthesisTab({
   map: SynthesisMap;
 }) {
   const preferred = routes.find((r) => r.isPreferred) ?? routes[0];
+  // Same predicate as the table's supply badge, so the callout and the table agree.
+  // A removed input is included: it is named as removed, and it has no page to link to.
   const atRisk = (preferred?.inputs ?? []).filter(
-    (input) => input.product && !input.product.deleted && supplyRisk(input.product.companyCount) !== 'covered',
+    (input) => input.product && supplyRisk(input.product.companyCount) !== 'covered',
   );
+  const noSource = atRisk.some((input) => input.product!.companyCount === 0);
 
   return (
     <Stack gap={16}>
@@ -50,13 +53,16 @@ export function SynthesisTab({
             {atRisk.map((input, i) => (
               <span key={input.id}>
                 {i > 0 && (i === atRisk.length - 1 ? ' and ' : ', ')}
-                <Link href={`/products/${input.product!.slug}?tab=companies`}>{input.product!.name}</Link> (
-                {input.product!.companyCount === 0 ? 'no mapped supplier' : 'single supplier'})
+                {input.product!.deleted ? (
+                  input.product!.name
+                ) : (
+                  <Link href={`/products/${input.product!.slug}?tab=companies`}>{input.product!.name}</Link>
+                )}{' '}
+                ({riskWords(input.product!)})
               </span>
             ))}{' '}
-            — {atRisk.some((i) => i.product!.companyCount === 0) ? 'production of' : 'one supplier failing would stop production of'}{' '}
-            {product.name}
-            {atRisk.some((i) => i.product!.companyCount === 0) ? ' has no secured source today.' : '.'}
+            — {noSource ? 'production of' : 'one supplier failing would stop production of'} {product.name}
+            {noSource ? ' has no secured source today.' : '.'}
           </p>
         </div>
       )}
@@ -65,7 +71,7 @@ export function SynthesisTab({
         <Card padding="md">
           <CardHeader
             title="Synthesis map"
-            subtitle={`Inputs on the left, products made from ${product.name} on the right — preferred routes, up to ${MAP_DEPTH} steps each way`}
+            subtitle={`Inputs on the left follow the preferred route. Products made from ${product.name} on the right use any recorded route. Up to ${MAP_DEPTH} steps each way.`}
           />
           <SynthesisMapDiagram map={map} productName={product.name} />
         </Card>
@@ -179,8 +185,8 @@ function RouteCard({
           <caption className="astra-sr-only">Inputs to {route.name}</caption>
           <thead>
             <tr>
+              <th className="astra-table__lead">Input</th>
               <th style={{ width: 136 }}>Structure</th>
-              <th style={{ minWidth: 260 }}>Input</th>
               <th>CAS number</th>
               <th>Role</th>
               <th>Supply</th>
@@ -294,12 +300,15 @@ function InputRow({ input }: { input: RouteInputView }) {
   const name = input.product?.name ?? input.externalName ?? 'Unnamed input';
   return (
     <tr>
-      <td>
-        <StructureImage smiles={input.product?.smiles ?? input.externalSmiles} name={name} size="xs" />
-      </td>
-      <td>
+      <td className="astra-table__lead">
         <span className="astra-route-input__name">
-          {input.product ? <Link className="astra-table__link" href={`/products/${input.product.slug}`}>{input.product.name}</Link> : name}
+          {input.product && !input.product.deleted ? (
+            <Link className="astra-table__link" href={`/products/${input.product.slug}`}>
+              {input.product.name}
+            </Link>
+          ) : (
+            name
+          )}
           {input.product ? (
             input.product.deleted ? (
               <Badge tone="danger" size="sm">
@@ -315,6 +324,9 @@ function InputRow({ input }: { input: RouteInputView }) {
           )}
         </span>
       </td>
+      <td>
+        <StructureImage smiles={input.product?.smiles ?? input.externalSmiles} name={name} size="xs" />
+      </td>
       <td className="astra-table__mono">{orDash(input.product?.casNumber ?? input.externalCas)}</td>
       <td>
         <Badge size="sm">{ROUTE_ROLE_LABELS[input.role]}</Badge>
@@ -325,15 +337,26 @@ function InputRow({ input }: { input: RouteInputView }) {
   );
 }
 
+/** Plain words for the supply callout, e.g. "removed from catalogue, single supplier". */
+function riskWords(product: ProductSummary): string {
+  const supply = product.companyCount === 0 ? 'no mapped supplier' : 'single supplier';
+  return product.deleted ? `removed from catalogue, ${supply}` : supply;
+}
+
 function SupplyBadge({ product }: { product: ProductSummary }) {
   const risk = supplyRisk(product.companyCount);
   const label =
     risk === 'none' ? 'No supplier' : risk === 'single' ? 'Single source' : `${product.companyCount} suppliers`;
+  const badge = (
+    <Badge tone={risk === 'none' ? 'danger' : risk === 'single' ? 'warning' : 'success'} size="sm" dot>
+      {label}
+    </Badge>
+  );
+  // A removed product has no page to link to: its supply badge stands alone.
+  if (product.deleted) return badge;
   return (
     <Link className="astra-plain-link" href={`/products/${product.slug}?tab=companies`} title="See who can supply it">
-      <Badge tone={risk === 'none' ? 'danger' : risk === 'single' ? 'warning' : 'success'} size="sm" dot>
-        {label}
-      </Badge>
+      {badge}
     </Link>
   );
 }
@@ -347,8 +370,8 @@ function WhereUsedTable({ entries }: { entries: WhereUsedEntry[] }) {
         <caption className="astra-sr-only">Products made from this product</caption>
         <thead>
           <tr>
+            <th className="astra-table__lead">Product</th>
             <th style={{ width: 136 }}>Structure</th>
-            <th style={{ minWidth: 240 }}>Product</th>
             <th>Link</th>
             <th>Route</th>
             <th>Used as</th>
@@ -358,12 +381,12 @@ function WhereUsedTable({ entries }: { entries: WhereUsedEntry[] }) {
         <tbody>
           {entries.map((entry) => (
             <tr key={entry.product.id}>
-              <td>
-                <StructureImage smiles={entry.product.smiles} name={entry.product.name} size="xs" />
-              </td>
-              <td>
+              <td className="astra-table__lead">
                 <Link className="astra-table__link" href={`/products/${entry.product.slug}?tab=synthesis`}>{entry.product.name}</Link>
                 <div className="astra-table__mono astra-muted">{entry.product.casNumber}</div>
+              </td>
+              <td>
+                <StructureImage smiles={entry.product.smiles} name={entry.product.name} size="xs" />
               </td>
               <td>
                 {entry.depth === 1 ? (

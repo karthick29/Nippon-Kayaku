@@ -12,7 +12,7 @@ import { describeStructure } from './rdkit';
 
    2. OPSIN (EBI's public IUPAC-name parser) — OFF unless the deployment
       sets ASTRA_NAME_LOOKUP=opsin. Turning it on sends the typed name to
-      a service outside Nippon Kayaku; that is a decision for whoever runs
+      a service outside the organisation; that is a decision for whoever runs
       the deployment, not a default. OPSIN reads systematic names
       ("4-hydroxy-3-methoxybenzaldehyde"), not trade names or CAS numbers.
 

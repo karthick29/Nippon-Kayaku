@@ -40,6 +40,7 @@ import { repo } from '@/server/repo';
 import { ProductActions } from './ProductActions';
 import { ProductCompaniesTable } from './ProductCompaniesTable';
 import { SynthesisTab } from './SynthesisTab';
+import { PRODUCT_NAME } from '@/lib/brand';
 
 export const dynamic = 'force-dynamic';
 
@@ -104,7 +105,7 @@ export default async function ProductDetailPage({
       <PageHeader
         title=""
         crumbs={[
-          { label: 'nipponkayaku', href: '/dashboard' },
+          { label: PRODUCT_NAME, href: '/dashboard' },
           { label: 'Products', href: '/products' },
           { label: product.name },
         ]}
@@ -158,7 +159,7 @@ export default async function ProductDetailPage({
                 t.value === 'companies'
                   ? companies.length
                   : t.value === 'synthesis'
-                    ? routes.length + whereUsed.length || undefined
+                    ? routes.length || undefined
                     : t.value === 'documents'
                     ? documents.length
                     : t.value === 'history'

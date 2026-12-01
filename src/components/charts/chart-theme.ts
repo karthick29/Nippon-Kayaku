@@ -1,17 +1,19 @@
+import type { ProductStatus } from '@/lib/types';
+
 /* ════════════════════════════════════════════════════════════════════
    Chart theme.
 
    The palette is validated (dataviz validator, both modes) and lives in
    src/styles/tokens.css. Rules encoded here:
 
-     · Categorical hues are assigned in FIXED ORDER, never cycled. A 9th
-       series folds into "Other" — see `assignSeries`.
-     · All-pairs forms (donut, scatter) are capped at ALL_PAIRS_CAP = 3;
-       only the first three slots clear the all-pairs floors in both
-       modes. Magnitude comparisons use a single hue instead.
+     · Categorical hues are assigned in FIXED ORDER, never cycled. A
+       status always takes the same slot, by name (statusColor), so a
+       status keeps its colour when another status is empty.
+     · All-pairs forms (donut, scatter) would need the first three slots
+       only. No chart here uses one, so the cap is not coded.
      · Light-mode slots 3, 4 and 5 sit below 3:1 contrast on the light
        surface, so every chart ships visible value labels AND a table
-       view — that is the documented relief, not an optional extra.
+       view. ChartCard's table is that relief, not an optional extra.
      · Never a dual axis. Two measures of different scale become two
        charts or an indexed series.
    ════════════════════════════════════════════════════════════════════ */
@@ -28,63 +30,45 @@ export const SERIES = [
   'var(--vbds-chart-8)',
 ] as const;
 
-/** Single hue for magnitude (sequential) work. */
-export const SEQUENTIAL = 'var(--vbds-chart-1)';
-export const SEQUENTIAL_MUTED = 'var(--vbds-primary-subtle)';
-
 export const GRID = 'var(--vbds-chart-grid)';
 export const AXIS = 'var(--vbds-chart-axis)';
-export const SURFACE = 'var(--vbds-surface)';
-export const INK = 'var(--vbds-text)';
-export const INK_MUTED = 'var(--vbds-text-secondary)';
 
-/** Max series before an all-pairs form (donut, scatter) stops being legible. */
-export const ALL_PAIRS_CAP = 3;
+/** Fill for a value that has no slot of its own. */
+const OTHER_SERIES = 'var(--vbds-text-tertiary)';
 
-/** Max series in an adjacent-pairlist form (bar, line, stacked). */
-export const ADJACENT_CAP = 8;
+/** Product status → palette slot. Fixed by name, in the order the statuses are defined. */
+const STATUS_SLOT: Record<ProductStatus, number> = {
+  Commercial: 0,
+  Development: 1,
+  Pilot: 2,
+  Discontinued: 3,
+};
 
-export function seriesColor(index: number): string {
-  return SERIES[index % SERIES.length]!;
+/** The colour of a product status. Unknown names get the neutral fill, never a cycled hue. */
+export function statusColor(status: string): string {
+  if (!Object.prototype.hasOwnProperty.call(STATUS_SLOT, status)) return OTHER_SERIES;
+  return SERIES[STATUS_SLOT[status as ProductStatus]];
 }
 
 /**
- * Caps a series list at the palette size and folds the tail into a
- * single "Other" bucket, so a hue is never generated or reused.
+ * The segments a stacked bar draws: one per row with a value, in row order,
+ * each in its colour (the row's own, else the status slot). Zero rows draw
+ * nothing; the legend still lists them.
  */
-export function assignSeries<T extends { value: number }>(
-  items: T[],
-  cap: number = ADJACENT_CAP,
-): Array<T & { color: string }> {
-  if (items.length <= cap) {
-    return items.map((item, i) => ({ ...item, color: seriesColor(i) }));
-  }
-
-  const head = items.slice(0, cap - 1).map((item, i) => ({ ...item, color: seriesColor(i) }));
-  const tail = items.slice(cap - 1);
-  const other = {
-    ...tail[0]!,
-    label: `Other (${tail.length})`,
-    key: '__other__',
-    value: tail.reduce((sum, t) => sum + t.value, 0),
-    color: 'var(--vbds-text-tertiary)',
-  } as T & { color: string };
-
-  return [...head, other];
+export function stackSegments(
+  rows: Array<{ key: string; value: number; color?: string }>,
+): Array<{ key: string; value: number; color: string }> {
+  return rows
+    .filter((row) => row.value > 0)
+    .map((row) => ({ key: row.key, value: row.value, color: row.color ?? statusColor(row.key) }));
 }
 
-/** Recharts axis tick styling — recessive by design. */
+/** Recharts axis tick styling: recessive by design. */
 export const axisTick = {
   fill: 'var(--vbds-text-secondary)',
   fontSize: 11,
   fontFamily: 'var(--vbds-font)',
 } as const;
-
-export const axisLine = { stroke: GRID } as const;
-
-export function formatNumber(value: number): string {
-  return new Intl.NumberFormat('en-IN').format(value);
-}
 
 /* ── Drill-down helpers ─────────────────────────────────────────── */
 
@@ -105,12 +89,13 @@ export function withHref<T extends Bucket>(buckets: T[], base: string): T[] {
   return buckets.map((b) => ({ ...b, href: `${base}${encodeURIComponent(b.key)}` }));
 }
 
-/** Company buckets link by name, since the list page searches by text. */
-export function withCompanyHref<T extends Bucket>(buckets: T[]): T[] {
-  return buckets.map((b) => ({ ...b, href: `/companies?q=${encodeURIComponent(b.label)}` }));
-}
-
-export function formatPercent(value: number, total: number): string {
-  if (!total) return '0%';
-  return `${Math.round((value / total) * 100)}%`;
+/**
+ * Company buckets link to the company page. The bucket key is the company
+ * id; `slugs` maps ids to slugs. A bucket with no live slug gets no link.
+ */
+export function withCompanyHref<T extends Bucket>(buckets: T[], slugs: ReadonlyMap<string, string>): T[] {
+  return buckets.map((b) => {
+    const slug = slugs.get(b.key);
+    return slug ? { ...b, href: `/companies/${encodeURIComponent(slug)}` } : b;
+  });
 }

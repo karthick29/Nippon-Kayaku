@@ -49,7 +49,7 @@ export interface Application extends MasterRecord {
 }
 
 /** product_categories master. */
-export interface ProductCategory extends MasterRecord {}
+export type ProductCategory = MasterRecord;
 
 /** company_locations master. */
 export interface Location extends MasterRecord {
@@ -319,6 +319,16 @@ export interface CompanyRow extends Company {
 
 /* ── Query contracts ────────────────────────────────────────────── */
 
+/**
+ * Sort keys each list accepts. parseProductQuery and parseCompanyQuery refuse
+ * any other key with a 422, and both repository adapters sort by these keys only.
+ */
+export const PRODUCT_SORT_KEYS = ['name', 'casNumber', 'status', 'createdAt', 'updatedAt', 'companyCount'] as const;
+export const COMPANY_SORT_KEYS = ['name', 'chemicalStaff', 'phdCount', 'established', 'createdAt', 'updatedAt'] as const;
+
+export type ProductSortKey = (typeof PRODUCT_SORT_KEYS)[number];
+export type CompanySortKey = (typeof COMPANY_SORT_KEYS)[number];
+
 export interface ProductQuery {
   q?: string;
   status?: ProductStatus[];
@@ -327,7 +337,7 @@ export interface ProductQuery {
   companyId?: string[];
   locationId?: string[];
   equipment?: EquipmentKey[];
-  sort?: string;
+  sort?: ProductSortKey;
   dir?: 'asc' | 'desc';
   page?: number;
   pageSize?: number;
@@ -338,7 +348,7 @@ export interface CompanyQuery {
   locationId?: string[];
   equipment?: EquipmentKey[];
   minStaff?: number;
-  sort?: string;
+  sort?: CompanySortKey;
   dir?: 'asc' | 'desc';
   page?: number;
   pageSize?: number;
