@@ -18,6 +18,7 @@ export const MAX_IMPORT_ROWS = 500;
 
 export const IMPORT_COLUMNS = [
   'Product Name',
+  'Short name',
   'CAS Number',
   'Molecular Formula',
   'SMILES',
@@ -30,6 +31,7 @@ export const IMPORT_COLUMNS = [
 /** The example row, keyed by column so the template cannot drift from its headers. */
 const EXAMPLE_ROW: Record<(typeof IMPORT_COLUMNS)[number], string> = {
   'Product Name': 'Sodium borohydride',
+  'Short name': 'SBH',
   'CAS Number': '16940-66-2',
   'Molecular Formula': 'NaBH4',
   SMILES: '[Na+].[BH4-]',
@@ -56,6 +58,7 @@ export type ImportRecord = Record<string, string>;
 export interface MappedImportRow {
   input: {
     name: string;
+    shortName?: string;
     casNumber: string;
     molecularFormula?: string;
     smiles?: string;
@@ -104,6 +107,7 @@ export function importRowFromRecord(record: ImportRecord): MappedImportRow {
       name: (record['Product Name'] ?? record['name'] ?? '').trim(),
       casNumber: (record['CAS Number'] ?? record['cas'] ?? '').trim(),
       molecularFormula: (record['Molecular Formula'] ?? '').trim() || undefined,
+      shortName: (record['Short name'] ?? '').trim() || undefined,
       smiles: (record['SMILES'] ?? record['smiles'] ?? '').trim() || undefined,
       applicationId: application?.id ?? '',
       categoryId: category?.id ?? '',

@@ -226,6 +226,7 @@ async function OverviewTab({
           <CardHeader title="Product details" subtitle="Identity and classification" />
           <DescriptionList>
             <DescriptionItem term="Product name">{product.name}</DescriptionItem>
+            <DescriptionItem term="Short name">{product.shortName ?? '—'}</DescriptionItem>
             <DescriptionItem term="CAS number">
               <span className="astra-table__mono">{product.casNumber}</span>
             </DescriptionItem>

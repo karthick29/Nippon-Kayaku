@@ -106,6 +106,8 @@ export interface CompanyEquipment {
 export interface Company {
   id: string;
   name: string;
+  /** Optional short form of the name, shown in lists and exports. */
+  shortName?: string;
   slug: string;
   locationId: string;
   /** Denormalised for list rendering; always kept in sync by the repo. */
@@ -131,6 +133,8 @@ export interface Company {
 export interface Product {
   id: string;
   name: string;
+  /** Optional short form of the name, shown in lists and exports. */
+  shortName?: string;
   slug: string;
   casNumber: string;
   /**

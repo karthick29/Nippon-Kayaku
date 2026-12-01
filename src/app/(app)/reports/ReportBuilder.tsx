@@ -49,6 +49,7 @@ export function ReportBuilder({
 
   const productColumns: ExportColumn<ProductRow>[] = [
     { header: 'Product Name', accessor: (p) => p.name, width: 40 },
+    { header: 'Short name', accessor: (p) => p.shortName ?? '', width: 24 },
     { header: 'CAS Number', accessor: (p) => p.casNumber, width: 16 },
     { header: 'Formula', accessor: (p) => p.molecularFormula ?? '', width: 16 },
     { header: 'Application', accessor: (p) => p.applicationName, width: 30 },
@@ -61,6 +62,7 @@ export function ReportBuilder({
 
   const companyColumns: ExportColumn<CompanyRow>[] = [
     { header: 'Company Name', accessor: (c) => c.name, width: 34 },
+    { header: 'Short name', accessor: (c) => c.shortName ?? '', width: 22 },
     { header: 'Location', accessor: (c) => c.locationName, width: 16 },
     { header: 'Chemical Staff', accessor: (c) => c.chemicalStaff, width: 14 },
     { header: 'PhD', accessor: (c) => c.phdCount, width: 8 },

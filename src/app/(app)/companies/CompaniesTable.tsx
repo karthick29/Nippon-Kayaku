@@ -64,6 +64,7 @@ export function CompaniesTable({
           </span>
         ),
       },
+      { accessorKey: 'shortName', header: 'Short name', size: 140, cell: ({ row }) => row.original.shortName || '—' },
       { accessorKey: 'locationName', header: 'Location', size: 130 },
       {
         accessorKey: 'chemicalStaff',
@@ -148,6 +149,7 @@ export function CompaniesTable({
   const exportColumns: ExportColumn<CompanyRow>[] = useMemo(
     () => [
       { header: 'Company Name', accessor: (c) => c.name, width: 36 },
+      { header: 'Short name', accessor: (c) => c.shortName ?? '', width: 22 },
       { header: 'Location', accessor: (c) => c.locationName, width: 16 },
       { header: 'Chemical Staff', accessor: (c) => c.chemicalStaff, width: 14 },
       { header: 'PhD', accessor: (c) => c.phdCount, width: 8 },

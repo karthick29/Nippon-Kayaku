@@ -34,6 +34,7 @@ export function ProductEditForm({
     mode: 'onBlur',
     defaultValues: {
       name: product.name,
+      shortName: product.shortName ?? '',
       casNumber: product.casNumber,
       smiles: product.smiles ?? '',
       molecularFormula: product.molecularFormula ?? '',
@@ -128,6 +129,14 @@ export function ProductEditForm({
               {...form.register('name')}
             />
           </div>
+
+          <TextField
+            label="Short name"
+            fullWidth
+            placeholder="Optional, e.g. p-Chlorobenzaldehyde"
+            supportingText="Shown in lists and exports. Clear it to remove."
+            {...form.register('shortName')}
+          />
 
           <TextField
             label="CAS Number"

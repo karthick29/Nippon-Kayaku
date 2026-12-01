@@ -86,6 +86,8 @@ export const productBasicsSchema = z.object({
     .trim()
     .min(2, 'Product name must be at least 2 characters')
     .max(200, 'Product name must be 200 characters or fewer'),
+  /** Optional. A blank value clears it on PATCH. */
+  shortName: z.string().trim().max(60, 'Short name must be 60 characters or fewer').nullable().optional(),
   casNumber: casSchema,
   smiles: smilesSchema,
   molecularFormula: z
@@ -240,6 +242,8 @@ const webUrl = z
 
 export const companySchema = z.object({
   name: z.string().trim().min(2, 'Company name is required').max(160),
+  /** Optional. A blank value clears it on PATCH. */
+  shortName: z.string().trim().max(60, 'Short name must be 60 characters or fewer').nullable().optional(),
   locationId: z.string().trim().min(1, 'Select a location').max(64),
   chemicalStaff: headcount('chemical staff count', 100_000),
   phdCount: headcount('PhD count', 10_000),

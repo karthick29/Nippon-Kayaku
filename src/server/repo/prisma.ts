@@ -298,6 +298,7 @@ function mapProduct(row: any): Product {
   return {
     id: row.id,
     name: row.name,
+    shortName: row.shortName ?? undefined,
     slug: row.slug,
     casNumber: row.casNumber,
     smiles: row.smiles ?? undefined,
@@ -335,6 +336,7 @@ function mapCompany(row: any): Company {
   return {
     id: row.id,
     name: row.name,
+    shortName: row.shortName ?? undefined,
     slug: row.slug,
     locationId: row.locationId,
     locationName: row.location?.name ?? 'Unknown',
@@ -562,6 +564,7 @@ function productPatchData(
 
   const p = patch as ProductPatch;
   put('name', p.name, false);
+  put('shortName', p.shortName, true);
   put('casNumber', p.casNumber, false);
   put('smiles', p.smiles, true);
   put('inchiKey', p.inchiKey, true);
@@ -595,6 +598,7 @@ function companyPatchData(
   };
 
   put('name', patch.name, false);
+  put('shortName', patch.shortName, true);
   put('locationId', patch.locationId, false);
   put('chemicalStaff', patch.chemicalStaff, false);
   put('phdCount', patch.phdCount, false);
@@ -688,6 +692,7 @@ async function insertProductRow(tx: PrismaLike, input: ProductInput, slug: strin
   const created = await tx.product.create({
     data: {
       name: input.name,
+      shortName: input.shortName || null,
       slug,
       casNumber: input.casNumber,
       smiles: input.smiles || null,
@@ -999,6 +1004,7 @@ export const prismaRepo: Repository = {
           const created = await tx.company.create({
             data: {
               name: input.name,
+              shortName: input.shortName || null,
               slug,
               locationId: input.locationId,
               chemicalStaff: input.chemicalStaff,

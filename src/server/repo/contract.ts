@@ -32,6 +32,8 @@ import type {
 
 export interface ProductInput {
   name: string;
+  /** Optional short form of the name. Blank or null means none. */
+  shortName?: string | null;
   casNumber: string;
   /**
    * Canonical SMILES and its InChIKey — set by the API layer via
@@ -70,6 +72,8 @@ export type ProductPatch = Omit<Partial<ProductInput>, 'description' | 'molecula
 
 export interface CompanyInput {
   name: string;
+  /** Optional short form of the name. Blank or null means none. */
+  shortName?: string | null;
   locationId: string;
   chemicalStaff: number;
   phdCount: number;

@@ -225,6 +225,7 @@ function OverviewTab({
           <CardHeader title="Company profile" subtitle="Facts of record" />
           <DescriptionList>
             <DescriptionItem term="Company name">{company.name}</DescriptionItem>
+            <DescriptionItem term="Short name">{company.shortName ?? '—'}</DescriptionItem>
             <DescriptionItem term="Location">{company.locationName}</DescriptionItem>
             <DescriptionItem term="Established">{company.established}</DescriptionItem>
             <DescriptionItem term="Chemical staff">{formatNumber(company.chemicalStaff)}</DescriptionItem>

@@ -138,6 +138,12 @@ export function ProductsTable({
         ),
       },
       {
+        accessorKey: 'shortName',
+        header: 'Short name',
+        size: 180,
+        cell: ({ row }) => row.original.shortName || '—',
+      },
+      {
         accessorKey: 'casNumber',
         header: 'CAS Number',
         size: 130,
@@ -262,6 +268,7 @@ export function ProductsTable({
   const exportColumns: ExportColumn<ProductRow>[] = useMemo(
     () => [
       { header: 'Product Name', accessor: (p) => p.name, width: 42 },
+      { header: 'Short name', accessor: (p) => p.shortName ?? '', width: 24 },
       { header: 'CAS Number', accessor: (p) => p.casNumber, width: 16 },
       { header: 'Molecular Formula', accessor: (p) => p.molecularFormula ?? '', width: 18 },
       { header: 'Molecular Weight', accessor: (p) => p.molecularWeight ?? '', width: 16 },

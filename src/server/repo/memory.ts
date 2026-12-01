@@ -214,6 +214,7 @@ function applyProductPatch(product: Product, patch: ProductPatch): FieldChanges 
   };
 
   assign('name', patch.name, false);
+  assign('shortName', patch.shortName, true);
   assign('casNumber', patch.casNumber, false);
   assign('smiles', patch.smiles, true);
   assign('inchiKey', patch.inchiKey, true);
@@ -289,6 +290,7 @@ async function insertProduct(input: ProductInput, actor: Actor, slug: string): P
   const product: Product = {
     id,
     name: input.name,
+    shortName: input.shortName || undefined,
     slug,
     casNumber: input.casNumber,
     smiles: input.smiles || undefined,
@@ -552,6 +554,7 @@ export const memoryRepo: Repository = {
     const company: Company = {
       id,
       name: input.name,
+      shortName: input.shortName || undefined,
       slug: uniqueSlug(slugify(input.name, 'company'), (s) => store.companies.some((c) => c.slug === s)),
       locationId: input.locationId,
       locationName: LOCATION_BY_ID.get(input.locationId)?.name ?? '',
@@ -611,6 +614,7 @@ export const memoryRepo: Repository = {
     };
 
     assign('name', input.name, false);
+    assign('shortName', input.shortName, true);
     assign('locationId', input.locationId, false);
     if (input.locationId !== undefined) {
       company.locationName = LOCATION_BY_ID.get(input.locationId)?.name ?? company.locationName;

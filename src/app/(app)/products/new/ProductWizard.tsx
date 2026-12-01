@@ -75,6 +75,7 @@ const STEPS = [
 function blankValues(applications: Application[], categories: ProductCategory[]): ProductBasicsValues {
   return {
     name: '',
+    shortName: '',
     casNumber: '',
     smiles: '',
     molecularFormula: '',
@@ -421,6 +422,14 @@ export function ProductWizard({
               </div>
 
               <TextField
+                label="Short name"
+                fullWidth
+                placeholder="Optional, e.g. p-Chlorobenzaldehyde"
+                supportingText="Shown in lists and exports."
+                {...form.register('shortName')}
+              />
+
+              <TextField
                 label="CAS Number"
                 required
                 fullWidth
@@ -451,7 +460,20 @@ export function ProductWizard({
               />
 
               <div className="astra-form-grid__full">
-                <StructureField form={form} preview={structurePreview} />
+                <StructureField
+                  form={form}
+                  preview={structurePreview}
+                  onAnalysis={(analysis) => {
+                    // Fill formula and weight only where they are empty: a typed value is never overwritten.
+                    if (!analysis) return;
+                    if (!form.getValues('molecularFormula') && analysis.formula) {
+                      form.setValue('molecularFormula', analysis.formula, { shouldValidate: true });
+                    }
+                    if (!form.getValues('molecularWeight') && analysis.molecularWeight) {
+                      form.setValue('molecularWeight', analysis.molecularWeight, { shouldValidate: true });
+                    }
+                  }}
+                />
               </div>
 
               <Select

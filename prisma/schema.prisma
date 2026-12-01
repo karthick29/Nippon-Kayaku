@@ -189,6 +189,7 @@ enum ProductStatus {
 model Product {
   id               String        @id @default(cuid())
   name             String
+  shortName        String?       @map("short_name")
   slug             String        @unique
   /// CAS Registry Number, stored canonically as 000000-00-0.
   casNumber        String        @map("cas_number")
@@ -316,6 +317,7 @@ model RouteInput {
 model Company {
   id            String    @id @default(cuid())
   name          String
+  shortName     String?   @map("short_name")
   slug          String    @unique
   locationId    String    @map("location_id")
   chemicalStaff Int       @default(0) @map("chemical_staff")
